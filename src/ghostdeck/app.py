@@ -1246,7 +1246,7 @@ def _file_identity(path: str, probe=None) -> tuple[str, str]:
         channel = str(tags.get("artist") or tags.get("album_artist") or "").strip()
         if title:
             return title, channel
-    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError):
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError, TypeError, AttributeError):
         pass
     return Path(path).stem, ""
 

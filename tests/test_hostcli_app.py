@@ -921,6 +921,26 @@ def test_file_identity_falls_back_to_the_stem():
     assert (title, channel) == ("iris", "")
 
 
+def test_file_identity_falls_back_on_timeout_and_preserves_tags():
+    import subprocess as sp
+
+    seen_timeouts: list[int | float | None] = []
+
+    def timed_out(*_a, **kw):
+        seen_timeouts.append(kw.get("timeout"))
+        raise sp.TimeoutExpired("ffprobe", 5)
+
+    assert source_identity("/tmp/clips/iris.mp4", probe=timed_out) == ("iris", "")
+    assert seen_timeouts == [5]
+
+    def tagged(argv, **kw):
+        assert kw.get("timeout") == 5
+        payload = json.dumps({"format": {"tags": {"title": "Iris", "artist": "Studio"}}})
+        return sp.CompletedProcess(argv, 0, payload, "")
+
+    assert source_identity("/tmp/clips/iris.mp4", probe=tagged) == ("Iris", "Studio")
+
+
 def test_playlist_title_and_channel_are_separate_lines():
     item = {"source": "https://www.youtube.com/watch?v=x",
             "title": "Never Gonna Give You Up", "channel": "Rick Astley"}
