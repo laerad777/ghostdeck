@@ -1291,7 +1291,7 @@ def deck_has_picture(path: Path = HOST_STATE) -> bool:
         wall = float(data.get("playheadAt") or 0.0)
     except (TypeError, ValueError):
         wall = 0.0
-    if wall <= 0 or (time.time() - wall) > 2.5:
+    if not math.isfinite(wall) or wall <= 0 or (time.time() - wall) > 2.5:
         return False
     diag = data.get("diagnostics") if isinstance(data.get("diagnostics"), dict) else {}
     try:

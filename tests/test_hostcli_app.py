@@ -1168,6 +1168,16 @@ def test_deck_has_picture_ignores_a_stale_host_receipt(tmp_path):
     assert deck_has_picture(path) is False
 
 
+def test_deck_has_picture_rejects_an_undefined_receipt_time(tmp_path):
+    path = tmp_path / "host.json"
+    for stamp in ("NaN", "Infinity", "-Infinity"):
+        path.write_text(
+            json.dumps({"phase": "active", "playheadAt": stamp, "diagnostics": {"framesSent": 2}}),
+            encoding="utf-8",
+        )
+        assert deck_has_picture(path) is False, stamp
+
+
 def test_abandon_host_session_marks_a_leftover_active_receipt(tmp_path):
     from ghostdeck.play import abandon_host_session
     path = tmp_path / "host.json"
