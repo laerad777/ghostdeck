@@ -148,34 +148,38 @@ def save(data: dict) -> None:
         _write_state(data)
 
 
-# The vhid fields that exist in BOTH shapes -- the nested `vhid` record and a flat `vhid_<name>`
-# alias -- paired with the flat spelling each one mirrors.
-_VHID_ALIASES = (("pid", "vhid_pid"),) + tuple((name, "vhid_" + name) for name, _ in _VHID_FLAGS)
+# The fields that exist in BOTH shapes -- a nested record and a flat `<record>_<name>` alias --
+# paired with the flat spelling each one mirrors, per record.
+_ALIASES = {
+    "play": (("pid", "play_pid"),),
+    "vhid": (("pid", "vhid_pid"),) + tuple((name, "vhid_" + name) for name, _ in _VHID_FLAGS),
+}
 
 
-def _apply_vhid_intent(data: dict, sections: dict) -> None:
-    """Write both spellings of every vhid field the caller asked to change (A-107).
+def _apply_alias_intent(data: dict, sections: dict) -> None:
+    """Write both spellings of every nested/flat field the caller asked to change (A-107).
 
     `load()` materialises both shapes from the nested record, so after any load both keys are
     present in `data` and `_normalized()` -- which prefers the flat key for the pid but the nested
-    one for the flags -- cannot tell which side the caller just wrote. The caller's intent is
+    one for the vhid flags -- cannot tell which side the caller just wrote. The caller's intent is
     therefore read from `sections` (the argument, not the loaded state) and both spellings are
     written from it, so the two can never disagree. A nested section wins for the fields it names;
     a flat alias still wins for fields the section did not mention.
     """
-    record = data.get("vhid") if isinstance(data.get("vhid"), dict) else None
-    if record is None:
-        return
-    nested = sections.get("vhid") if isinstance(sections.get("vhid"), dict) else {}
-    for name, flat in _VHID_ALIASES:
-        if name in nested:
-            value = nested[name]
-        elif flat in sections:
-            value = sections[flat]
-        else:
+    for record_name, aliases in _ALIASES.items():
+        record = data.get(record_name) if isinstance(data.get(record_name), dict) else None
+        if record is None:
             continue
-        record[name] = value
-        data[flat] = value
+        nested = sections.get(record_name) if isinstance(sections.get(record_name), dict) else {}
+        for name, flat in aliases:
+            if name in nested:
+                value = nested[name]
+            elif flat in sections:
+                value = sections[flat]
+            else:
+                continue
+            record[name] = value
+            data[flat] = value
 
 
 def update(**sections) -> dict:
@@ -186,7 +190,7 @@ def update(**sections) -> dict:
                 data[key] = {**data[key], **value}
             else:
                 data[key] = value
-        _apply_vhid_intent(data, sections)
+        _apply_alias_intent(data, sections)
         _write_state(data)
         return load()
 

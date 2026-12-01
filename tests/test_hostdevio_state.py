@@ -233,6 +233,18 @@ def test_play_section_and_pid_validation_are_unchanged(state_path):
     assert "vhid_vid" not in loaded
 
 
+def test_update_mirrors_nested_play_pid_over_loaded_flat_pid(state_path):
+    state.update(play_pid=12)
+    state.update(play={"pid": 19})
+    loaded = state.load()
+    assert (loaded["play_pid"], loaded["play"]["pid"]) == (19, 19)
+    state.update(play_pid=7)
+    loaded = state.load()
+    assert (loaded["play_pid"], loaded["play"]["pid"]) == (7, 7)
+    state.update(play_pid=5, play={"pid": 21})
+    loaded = state.load()
+    assert (loaded["play_pid"], loaded["play"]["pid"]) == (21, 21)
+
 def test_as_pid_bounds_the_accepted_range():
     assert state._as_pid(2**31 - 1) == 2**31 - 1
     assert state._as_pid(1) == 1
