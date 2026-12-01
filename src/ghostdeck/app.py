@@ -1448,9 +1448,12 @@ def source_length(source: str, probe=None) -> tuple[float, bool]:
             return 0.0, False
     except (OSError, subprocess.TimeoutExpired):
         return 0.0, False
+    returncode = getattr(result, "returncode", None)
+    if returncode is not None and returncode != 0:
+        return 0.0, False
     raw = (result.stdout or "").strip()
     length = parse_duration(raw)
-    live = bool(watch) and length <= 0 and raw == "NA" and getattr(result, "returncode", 1) == 0
+    live = bool(watch) and length <= 0 and raw == "NA" and returncode == 0
     return length, live
 
 

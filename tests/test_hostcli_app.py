@@ -1787,6 +1787,19 @@ def test_only_a_clean_no_length_answer_marks_a_row_live():
     assert source_length("/tmp/clip.mp4", probe=answer("NA\n")) == (0.0, False), "only YouTube can be live"
 
 
+def test_failed_probe_ignores_numeric_partial_stdout():
+    watch = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+
+    def answer(stdout, code):
+        def probe(argv, **_k):
+            return type("R", (), {"stdout": stdout, "returncode": code})()
+        return probe
+
+    assert source_length("/tmp/clip.mp4", probe=answer("18.5\n", 1)) == (0.0, False)
+    assert source_length(watch, probe=answer("213\n", 1)) == (0.0, False)
+    assert source_length("/tmp/clip.mp4", probe=answer("18.5\n", 0)) == (18.5, False)
+
+
 def test_stop_is_off_once_the_deck_has_stopped():
     """The card keeps the resume point after ■, but ■ itself has nothing left to stop."""
     stopped = control_states(queue_len=3, selected=0, has_picture=False, has_source=False, busy=False)
