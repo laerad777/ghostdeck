@@ -207,6 +207,15 @@ def test_corrupt_file_falls_back_to_defaults(state_path):
     assert loaded["vhid"]["pid"] is None
 
 
+def test_undecodable_file_falls_back_to_defaults_without_rewriting(state_path):
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_bytes(bytes([255]))
+    loaded = state.load()
+    assert loaded["play_pid"] is None
+    assert loaded["vhid"]["pid"] is None
+    assert state_path.read_bytes() == bytes([255])
+
+
 def test_play_section_and_pid_validation_are_unchanged(state_path):
     _seed(
         state_path,
