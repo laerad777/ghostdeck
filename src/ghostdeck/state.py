@@ -78,7 +78,7 @@ def load() -> dict:
         return data
     try:
         raw = json.loads(STATE_PATH.read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return data
     if not isinstance(raw, dict):
         return data
