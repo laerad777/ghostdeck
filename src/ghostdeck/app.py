@@ -1637,7 +1637,7 @@ def youtube_playlist_page(href: str) -> str:
 def youtube_playlist_entries(href: str, run=None, limit: int = 200) -> list[dict[str, str]]:
     """Watch URLs for a playlist page, via yt-dlp. Empty on failure."""
     page = youtube_playlist_page(href)
-    if not page:
+    if not page or limit <= 0:
         return []
     runner = subprocess.run if run is None else run
     try:

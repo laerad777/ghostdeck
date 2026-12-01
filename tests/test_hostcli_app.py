@@ -1022,6 +1022,24 @@ def test_youtube_playlist_entries_use_flat_yt_dlp():
     assert items[0]["title"] == "One"
 
 
+def test_youtube_playlist_entries_nonpositive_limit_skips_probe():
+    calls = []
+
+    def run(argv, **_k):
+        calls.append(argv)
+        class Result:
+            stdout = json.dumps({"entries": [{"id": "aaa"}, {"id": "bbb"}]})
+        return Result()
+
+    url = "https://www.youtube.com/playlist?list=PLabc"
+    assert youtube_playlist_entries(url, run=run, limit=0) == []
+    assert youtube_playlist_entries(url, run=run, limit=-3) == []
+    assert calls == []
+    items = youtube_playlist_entries(url, run=run, limit=1)
+    assert [playlist_source(item) for item in items] == ["https://www.youtube.com/watch?v=aaa"]
+    assert len(calls) == 1
+
+
 def test_playlist_extend_skips_sources_already_queued():
     first = playlist_add([], "https://www.youtube.com/watch?v=aaa")
     extra = [
