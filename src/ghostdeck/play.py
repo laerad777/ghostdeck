@@ -151,6 +151,10 @@ def play_crop(crop: str) -> str:
     return "auto"
 
 def start_play(source: str, fit: str = "auto", start: float = 0.0, loop: bool = True, crop: str = "auto", volume: float = 1.0) -> None:
+    # The vendor player rejects a non-finite or negative --start only after this function has built
+    # the device and killed the running session; nan and negatives would otherwise be dropped below.
+    if not math.isfinite(start) or start < 0:
+        raise RuntimeError(f"--start must be a finite number of seconds >= 0, got {start!r}")
     _require_tools(source)
     adb.require_adb()
     # Before any device work: an unusable SOURCE must fail cheaply and name the user's own input,
