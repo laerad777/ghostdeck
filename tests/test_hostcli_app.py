@@ -1608,6 +1608,25 @@ def test_local_file_still_is_one_ffmpeg_frame(tmp_path):
     assert "-frames:v" in grab
 
 
+def test_failed_frame_extractor_is_not_cached_and_retries(tmp_path):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")
+    root = tmp_path / "thumbs"
+    ok = []
+
+    def probe(argv, **_kwargs):
+        if argv[0] == "ffprobe":
+            return type("R", (), {"stdout": "10\n", "returncode": 0})()
+        Path(argv[-1]).write_bytes(b"frame" if ok else b"partial")
+        return type("R", (), {"returncode": 0 if ok else 1})()
+
+    assert fetch_thumbnail(str(clip), root=root, probe=probe) is None
+    assert list(root.glob("*.jpg")) == [] and list(root.glob("*.part")) == []
+    ok.append(True)
+    path = fetch_thumbnail(str(clip), root=root, probe=probe)
+    assert path is not None and path.read_bytes() == b"frame"
+
+
 def test_the_window_is_the_card_layout_not_the_phone_console():
     text = Path(__file__).resolve().parents[1].joinpath("src/ghostdeck/app.py").read_text(encoding="utf-8")
     assert "L = Layout(*LAYOUT_DEFAULT)" in text

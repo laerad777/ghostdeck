@@ -588,11 +588,13 @@ def fetch_thumbnail(source: str, root: Path | None = None, fetch=None, probe=Non
                 return None
             length = source_duration(local, probe=probe)
             runner = subprocess.run if probe is None else probe
-            runner(
+            grab = runner(
                 ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, length * 0.1):.2f}", "-i", local,
                  "-frames:v", "1", "-vf", "scale=320:-2", "-f", "mjpeg", str(tmp)],
                 capture_output=True, timeout=15, check=False,
             )
+            if getattr(grab, "returncode", 0) not in (0, None):
+                return None  # a failed extractor can leave a truncated frame; do not cache it
             if not tmp.is_file() or tmp.stat().st_size == 0:
                 return None
         os.replace(tmp, path)
