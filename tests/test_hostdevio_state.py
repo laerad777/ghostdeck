@@ -207,6 +207,27 @@ def test_corrupt_file_falls_back_to_defaults(state_path):
     assert loaded["vhid"]["pid"] is None
 
 
+def test_invalid_utf8_falls_back_without_rewriting_state(state_path):
+    state_path.parent.mkdir(parents=True)
+    damaged = b'{"play_pid":42,"label":"\xff"}'
+    state_path.write_bytes(damaged)
+    assert state.load() == state.default_state()
+    assert state_path.read_bytes() == damaged
+
+
+def test_state_can_be_read_without_posix_file_locking(tmp_path):
+    path = tmp_path / ".ghostdeck" / "state.json"
+    _seed(path, {"play_pid": 42})
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.modules['fcntl'] = None; "
+         "from ghostdeck import state; print(state.load()['play']['pid'])"],
+        cwd=tmp_path, env=dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
+                               PYTHONPATH=str(SRC)),
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.strip() == "42"
+
+
 def test_play_section_and_pid_validation_are_unchanged(state_path):
     _seed(
         state_path,

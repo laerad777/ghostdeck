@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import tempfile
@@ -77,8 +76,8 @@ def load() -> dict:
     if not STATE_PATH.is_file():
         return data
     try:
-        raw = json.loads(STATE_PATH.read_text())
-    except (OSError, json.JSONDecodeError):
+        raw = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return data
     if not isinstance(raw, dict):
         return data
@@ -111,6 +110,8 @@ def load() -> dict:
 @contextlib.contextmanager
 def locked():
     """Serialize a whole load-mutate-save sequence against other ghostdeck writers."""
+    import fcntl
+
     ensure_dirs()
     fd = os.open(_state_root() / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o600)
     try:
