@@ -373,7 +373,8 @@ def is_vendor_player_argv(tokens: list[str]) -> bool:
     return False
 
 
-def _vendor_player_pids() -> list[int]:
+def _ps_rows() -> list[tuple[int, list[str]]]:
+    """One `ps -axww` listing as (pid, argv tokens) rows; [] when ps cannot run or times out."""
     env = dict(os.environ, LC_ALL="C")
     try:
         result = subprocess.run(
@@ -386,7 +387,7 @@ def _vendor_player_pids() -> list[int]:
         )
     except (OSError, subprocess.TimeoutExpired):
         return []
-    pids: list[int] = []
+    rows: list[tuple[int, list[str]]] = []
     for line in (result.stdout or "").splitlines():
         parts = line.split(None, 1)
         if len(parts) < 2:
@@ -395,13 +396,22 @@ def _vendor_player_pids() -> list[int]:
             pid = int(parts[0])
         except ValueError:
             continue
-        if is_vendor_player_argv(parts[1].split()):
-            pids.append(pid)
-    return pids
+        rows.append((pid, parts[1].split()))
+    return rows
 
 
-def _signal_vendor_players() -> None:
-    for pid in _vendor_player_pids():
+def _vendor_player_pids(rows=None) -> list[int]:
+    if rows is None:
+        rows = _ps_rows()
+    return [pid for pid, tokens in rows if is_vendor_player_argv(tokens)]
+
+
+def _signal_vendor_players(rows=None) -> None:
+    """SIGTERM vendor players, then SIGKILL survivors after a 1s grace; re-scans only if one was signalled."""
+    pids = _vendor_player_pids(rows)
+    if not pids:
+        return
+    for pid in pids:
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
@@ -427,40 +437,26 @@ def is_host_speaker_argv(tokens: list[str]) -> bool:
     return "audiotoolbox" in tokens and "dummy" in tokens
 
 
-def _speaker_pids() -> list[int]:
-    env = dict(os.environ, LC_ALL="C")
-    try:
-        result = subprocess.run(
-            ["ps", "-axww", "-o", "pid=,command="],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=P._PS_TIMEOUT,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    pids: list[int] = []
-    for line in (result.stdout or "").splitlines():
-        parts = line.split(None, 1)
-        if len(parts) < 2:
-            continue
-        try:
-            pid = int(parts[0])
-        except ValueError:
-            continue
-        if is_host_speaker_argv(parts[1].split()):
-            pids.append(pid)
-    return pids
+def _speaker_pids(rows=None) -> list[int]:
+    if rows is None:
+        rows = _ps_rows()
+    return [pid for pid, tokens in rows if is_host_speaker_argv(tokens)]
 
 
-def _signal_speakers() -> None:
+def _signal_speakers(rows=None) -> None:
     """SIGKILL leftover host speakers so a skip cannot overlap audio."""
-    for pid in _speaker_pids():
+    for pid in _speaker_pids(rows):
         try:
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+
+
+def _signal_speakers_and_vendor_players() -> None:
+    """One ps scan serves both the speaker and the vendor-player match."""
+    rows = _ps_rows()
+    _signal_speakers(rows)
+    _signal_vendor_players(rows)
 
 
 def _signal_host_stated_player() -> None:
@@ -521,8 +517,7 @@ def _kill_play(*, keep_record: bool = False) -> None:
     if pid is None:
         # No session is recorded, so an orphaned sidecar describes nothing and is just litter.
         _remove_identity()
-        _signal_speakers()
-        _signal_vendor_players()
+        _signal_speakers_and_vendor_players()
         return
     identity, reason = _player_identity(pid)
     if identity is None:
@@ -532,8 +527,7 @@ def _kill_play(*, keep_record: bool = False) -> None:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-    _signal_speakers()
-    _signal_vendor_players()
+    _signal_speakers_and_vendor_players()
     # Determinable either way, so the record is no longer meaningful. It is cleared here unless the
     # caller still needs it to outlive its own later steps.
     if not keep_record:
