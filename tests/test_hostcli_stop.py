@@ -950,7 +950,7 @@ def test_cleanup_device_times_out_on_a_wedged_adb_server(tmp_path, monkeypatch):
 
     bin_dir = _wedged_adb(tmp_path)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin:/bin")
-    monkeypatch.setattr(play, "_ADB_TIMEOUT", 3.0)
+    monkeypatch.setattr(play, "_ADB_TIMEOUT", 0.4)
     # In-process, so the USB layer is patched in place: the deck must be identified before the
     # wedged `shell` call is reached, or the refusal would pre-empt the timeout under test.
     monkeypatch.setattr(
@@ -965,7 +965,7 @@ def test_cleanup_device_times_out_on_a_wedged_adb_server(tmp_path, monkeypatch):
     message = str(excinfo.value)
     assert "timed out" in message, message
     assert "setprop ctl.stop zkswe" in message, message
-    assert elapsed < 10, f"the timeout did not bound the call: {elapsed:.1f}s"
+    assert elapsed < 3, f"the timeout did not bound the call: {elapsed:.1f}s"
 
 
 def test_cleanup_device_tolerates_a_listing_that_times_out(tmp_path, monkeypatch):
@@ -978,7 +978,7 @@ def test_cleanup_device_tolerates_a_listing_that_times_out(tmp_path, monkeypatch
 
     bin_dir = _wedged_adb(tmp_path, hang_listing=True)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin:/bin")
-    monkeypatch.setattr(play, "_ADB_TIMEOUT", 3.0)
+    monkeypatch.setattr(play, "_ADB_TIMEOUT", 0.4)
     monkeypatch.setattr(
         play.usb, "detect", lambda: {"serial": SERIAL, "vid": 0x18D1, "pid": 0xD002, "mode": "adb"}
     )
@@ -986,7 +986,7 @@ def test_cleanup_device_tolerates_a_listing_that_times_out(tmp_path, monkeypatch
     start = time.monotonic()
     play._cleanup_device()  # must not raise
     elapsed = time.monotonic() - start
-    assert elapsed < 10, f"the listing timeout did not bound the call: {elapsed:.1f}s"
+    assert elapsed < 3, f"the listing timeout did not bound the call: {elapsed:.1f}s"
 
 
 # --- A-137: the cleanup must target the deck, not the first device listed ------
