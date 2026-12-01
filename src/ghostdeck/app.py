@@ -274,10 +274,13 @@ def sources_in_drop(filenames) -> tuple[list[str], int]:
     for name in filenames or []:
         path = Path(str(name))
         if path.is_dir():
-            inside = [
-                str(child) for child in sorted(path.iterdir(), key=lambda p: p.name.lower())
-                if child.is_file() and not child.name.startswith(".") and media_path_candidate(str(child))
-            ]
+            try:
+                inside = [
+                    str(child) for child in sorted(path.iterdir(), key=lambda p: p.name.lower())
+                    if child.is_file() and not child.name.startswith(".") and media_path_candidate(str(child))
+                ]
+            except OSError:
+                inside = []  # an unreadable folder is one skipped item, not a failed drop
             if inside:
                 found.extend(inside)
             else:

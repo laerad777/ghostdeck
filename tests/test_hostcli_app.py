@@ -353,6 +353,23 @@ def test_a_drop_yields_the_media_it_holds_and_says_what_it_skipped(tmp_path):
     assert drop_note(0, 2) == "영상 파일이 아닙니다. mp4 · mkv · mov · webm · m4v 파일을 놓으십시오."
 
 
+def test_an_unreadable_folder_is_one_skipped_item_not_a_failed_drop(tmp_path, monkeypatch):
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    before, after = tmp_path / "a.mp4", tmp_path / "z.mkv"
+    for clip in (before, after):
+        clip.write_bytes(b"x")
+    listing = Path.iterdir
+
+    def iterdir(path):
+        if path == folder:
+            raise PermissionError("unreadable folder")
+        return listing(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert sources_in_drop([str(before), str(folder), str(after)]) == ([str(before), str(after)], 1)
+
+
 def test_a_track_removed_from_the_queue_is_not_put_back_by_the_poll():
     """The poll re-added whatever the deck played if it was missing from the queue, so deleting the
     playing row came back at the end 2s later (measured 9 -> 10 rows)."""
