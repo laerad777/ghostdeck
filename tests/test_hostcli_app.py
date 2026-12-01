@@ -1807,3 +1807,15 @@ def test_menu_bar_stop_is_offered_exactly_when_the_stop_button_is():
                 assert ("정지" in [t for t, a in rows]) is button, (picture, source, busy)
     starting = status_menu_items(has_picture=False, has_source=False, busy=True, window_visible=False)
     assert "정지" in [t for t, a in starting], "a play still starting can be cancelled from the menu bar"
+
+
+def test_normalize_keeps_a_live_probe_from_a_later_duplicate_unless_a_length_wins():
+    src = "/tmp/stream.mp4"
+    live = {"source": src, "live": True}
+    bare = {"source": src, "title": "", "channel": "", "live": True}
+    assert playlist_normalize([src, live]) == [bare]
+    assert playlist_normalize([live, src]) == [bare]
+    timed = {"source": src, "duration": 5}
+    assert playlist_normalize([src, live, timed]) == [
+        {"source": src, "title": "", "channel": "", "duration": 5.0}
+    ]

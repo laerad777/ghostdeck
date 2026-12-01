@@ -375,6 +375,8 @@ def playlist_normalize(items) -> list[dict]:
             if duration > 0 and not existing.get("duration"):
                 existing["duration"] = round(duration, 3)
                 existing.pop("live", None)
+            elif live and not existing.get("duration"):
+                existing["live"] = True
             continue
         seen[key] = len(out)
         out.append(playlist_entry(key, title, channel, duration, live=live))
