@@ -633,3 +633,30 @@ def test_start_play_keeps_the_start_argv_for_valid_values(
         assert "--start" not in argv
     else:
         assert argv[argv.index("--start") + 1] == expected
+
+
+def test_play_crop_rejects_non_ascii_signs_underscores_and_padding():
+    """`play_crop` promises junk becomes auto, but `int()` let unrelated strings ride to ffmpeg.
+
+    The vendor player parses `--crop` with a strict `w:h:x:y` regex and hands the string straight
+    to the ffmpeg crop filter, so anything `play_crop` returns must be plain decimal with a positive
+    width/height and non-negative offsets. `int()` accepts Arabic-Indic digits, `_` separators,
+    `+`/`-` signs and internal padding, each of which previously fell through and reached the player.
+    """
+    from ghostdeck.play import play_crop
+
+    for junk in (
+        "\u0666\u0664\u0660:360:0:0",  # non-ASCII decimal digits
+        "6_40:360:0:0",                # underscore digit separator
+        "640:360:-8:0",                # negative offset
+        "+640:360:0:0",                # leading sign
+        "640 :360:0:0",                # internal padding
+    ):
+        assert play_crop(junk) == "auto"
+
+    assert play_crop("auto") == "auto"
+    assert play_crop("none") == "none"
+    assert play_crop("640:360:0:8") == "640:360:0:8"
+    assert play_crop("1920:804:0:138") == "1920:804:0:138"
+    assert play_crop("0:360:0:0") == "auto"
+    assert play_crop("0640:360:0:0") == "auto"
