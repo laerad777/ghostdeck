@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -1599,8 +1600,12 @@ def resolve_source(field: str, pasteboard: str = "") -> str:
     return playable_source(pasteboard)
 
 
+@functools.lru_cache(maxsize=4096)
 def youtube_watch_url(href: str) -> str:
-    """A playable youtube.com/watch?v= URL, or empty if this page is not a video."""
+    """A playable youtube.com/watch?v= URL, or empty if this page is not a video.
+
+    Pure, so memoized: queue identity (every playhead tick and table redraw) re-derives each row
+    through here, and urlparse + parse_qs dominated that path."""
     href = href.strip()
     if not href:
         return ""
