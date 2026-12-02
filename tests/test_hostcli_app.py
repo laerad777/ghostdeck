@@ -284,6 +284,18 @@ def test_ensure_store_id_reuses_the_same_uuid(tmp_path):
     second = ensure_store_id(path, lambda: "22222222-2222-2222-2222-222222222222")
     assert first == "11111111-1111-1111-1111-111111111111"
     assert second == first
+    assert path.read_bytes() == b"11111111-1111-1111-1111-111111111111\n"
+
+
+def test_ensure_store_id_replaces_a_damaged_file(tmp_path):
+    path = tmp_path / "webkit-store-id"
+    fresh = "22222222-2222-2222-2222-222222222222"
+    path.write_bytes(b"not-a-uuid\n")
+    assert ensure_store_id(path, lambda: fresh) == fresh
+    assert path.read_text(encoding="utf-8") == fresh + "\n"
+    path.write_bytes(b"\xff\xfe\n")
+    assert ensure_store_id(path, lambda: fresh) == fresh
+    assert path.read_text(encoding="utf-8") == fresh + "\n"
 
 
 def test_playable_source_keeps_youtube_as_a_watch_url():

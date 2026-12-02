@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -1749,11 +1750,24 @@ def page_follow_action(seen_watch: str, href: str) -> tuple[str, str]:
     return seen_watch, ""
 
 def ensure_store_id(path: Path, mint) -> str:
-    """One UUID for WKWebsiteDataStore so YouTube login and cache survive relaunch."""
+    """One UUID for WKWebsiteDataStore so YouTube login and cache survive relaunch.
+
+    NSUUID takes only a canonical hyphenated UUID, so damaged file contents are
+    replaced exactly like a missing file instead of being reused.
+    """
     if path.is_file():
-        text = path.read_text(encoding="utf-8").strip()
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError:
+            text = ""
         if text:
-            return text
+            try:
+                parsed = uuid.UUID(text)
+            except ValueError:
+                pass
+            else:
+                if text.lower() == str(parsed):
+                    return text
     value = str(mint()).strip()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(value + "\n", encoding="utf-8")
