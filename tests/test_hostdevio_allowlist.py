@@ -250,6 +250,35 @@ def test_serial_from_devices_only_ever_returns_an_allowlistable_serial(monkeypat
             assert adb.allowed(["-s", serial, "get-state"]), serial
 
 
+# --- the parser must read FIELDS, not substrings --------------------------------------------
+# `serial_from_devices()` matched `"\tdevice" in line or " device " in line`. Three shapes broke it:
+# a single-space separator with no -l fields (" device " needs a trailing space), a serial merely
+# STARTING with "List" (the header skip used a prefix), and an empty serial column, where the state
+# word "device" itself was returned as the serial and passes _SERIAL, so studio would target a
+# transport named "device". The sibling parser playident._adb_entries() already reads fields.
+
+
+def test_serial_from_devices_reads_a_single_space_separator(monkeypatch):
+    """A serial that fills its column leaves ONE space before the state, and a field-less
+    listing has no trailing space; the substring rule matched neither."""
+    _stub_devices(monkeypatch, _devices_stdout(f"{REAL_DECK_LINE.split()[0]} device"))
+    assert adb.serial_from_devices() == "D200SAMPLE0000001"
+
+
+def test_serial_from_devices_does_not_skip_a_serial_starting_with_list(monkeypatch):
+    """The header is skipped by its first token, not by prefix: `Lister01` is a valid serial."""
+    _stub_devices(monkeypatch, _devices_stdout("Lister01\tdevice usb:1-1"))
+    assert adb.serial_from_devices() == "Lister01"
+
+
+def test_serial_from_devices_never_returns_the_state_word_as_a_serial(monkeypatch):
+    """An empty serial column must not make the state word the target; the deck behind it is found."""
+    _stub_devices(monkeypatch, _devices_stdout("\tdevice usb:1-1", REAL_DECK_LINE))
+    assert adb.serial_from_devices() == "D200SAMPLE0000001"
+    _stub_devices(monkeypatch, _devices_stdout(" device "))
+    assert adb.serial_from_devices() is None
+
+
 # --- A-135: the allowlist must judge exactly the bytes adb forwards --------------------------
 
 UNICODE_WHITESPACE = [

@@ -154,12 +154,16 @@ def restart_server(*, timeout: float = _SERVER_TIMEOUT) -> None:
 def serial_from_devices() -> str | None:
     result = run(["devices", "-l"], capture_output=True, text=True, timeout=30)
     for line in (result.stdout or "").splitlines():
-        if line.startswith("List"):
+        # Field parsing, like `playident._adb_entries()`: the header is skipped by its
+        # first token (not by prefix, which also ate serials starting with "List"), and
+        # the state is field 1 (not a substring: `" device "` missed single-space
+        # separators, and `"\tdevice"` returned the state word itself as the serial when
+        # the serial column was empty).
+        fields = line.split()
+        if len(fields) < 2 or fields[0] == "List":
             continue
-        if "\tdevice" in line or " device " in line:
-            serial = line.split()[0]
-            if _SERIAL.fullmatch(serial):
-                return serial
+        if fields[1] == "device" and _SERIAL.fullmatch(fields[0]):
+            return fields[0]
     return None
 
 
