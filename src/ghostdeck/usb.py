@@ -153,8 +153,10 @@ send_00ff = enable_adb
 
 
 def _hid_device() -> dict | None:
-    serial = _hid_serial()
-    if serial is not None or _hid_present():
+    entries = _hid_entries()
+    if entries is not None:
+        serial = None
+        serial = _hid_serial_from_entries(entries)
         return {
             "serial": serial,
             "vid": HID_VID,
@@ -206,15 +208,19 @@ def _require_single_hid(entries) -> None:
         raise RuntimeError("multiple D200 HID devices match; disconnect extra decks before retrying")
 
 
-def _hid_serial() -> str | None:
+def _hid_entries() -> list:
+    """One `hid.enumerate` result; empty when the backend is missing or unusable."""
     try:
         hid = _hid_module()
     except MissingDependency:
-        return None
+        return []
     try:
-        entries = hid.enumerate(HID_VID, HID_PID)
+        return hid.enumerate(HID_VID, HID_PID)
     except Exception:
-        return None
+        return []
+
+
+def _hid_serial_from_entries(entries) -> str | None:
     _require_single_hid(entries)
     for entry in entries:
         serial = entry.get("serial_number") or None
@@ -223,6 +229,10 @@ def _hid_serial() -> str | None:
         if serial:
             return str(serial).strip() or None
     return None
+
+
+def _hid_serial() -> str | None:
+    return _hid_serial_from_entries(_hid_entries())
 
 
 def _hid_iface0(*, timeout: float):

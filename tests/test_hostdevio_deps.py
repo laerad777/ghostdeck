@@ -1102,3 +1102,25 @@ def test_the_hid_backend_has_no_submodule_for_the_same_hole():
     text = (SRC / "ghostdeck" / "usb.py").read_text(encoding="utf-8")
     assert re.search(r"^\s*(import|from)\s+hid\.[A-Za-z_]", text, re.MULTILINE) is None
     assert "import hid\n" in text
+
+
+def test_hid_detection_enumerates_the_bus_once(monkeypatch):
+    """A serial-less HID must not trigger a second full bus enumeration."""
+    calls = []
+
+    class Hid:
+        def enumerate(self, vid, pid):
+            calls.append((vid, pid))
+            return [{"serial_number": None, "path": b"/dev/fake", "interface_number": 0}]
+
+    monkeypatch.setattr(usb, "_hid_module", Hid)
+    monkeypatch.setattr(usb, "_usb_find", lambda vid, pid: None)
+    monkeypatch.setattr(usb, "missing_dependency", lambda: None)
+
+    assert usb.detect() == {
+        "serial": None,
+        "vid": usb.HID_VID,
+        "pid": usb.HID_PID,
+        "mode": "hid",
+    }
+    assert calls == [(usb.HID_VID, usb.HID_PID)]
