@@ -113,6 +113,7 @@ CONTRACT_CASES = frozenset(
         "pending_presentation_grants_no_credit",
         "poll_timeout_is_immediate_when_overdue",
         "poll_timeout_is_short_while_idle",
+        "poll_timeout_rounds_a_partial_millisecond_up",
         "poll_timeout_tracks_the_remaining_slice",
         "present_planes_rejects_a_buffer_with_the_wrong_format",
         "present_planes_rejects_a_buffer_without_a_destination",
@@ -154,6 +155,9 @@ CONTRACT_CASES = frozenset(
         "terminal_refuses_without_an_eos",
         "the_next_frame_is_presented_once_the_credit_is_flushed",
         "timeout_fires_after_the_progress_budget",
+        "timeout_fires_for_a_record_stalled_past_its_budget",
+        "timeout_fires_once_the_eos_drain_floor_is_spent",
+        "timeout_is_quiet_until_the_progress_budget_is_spent",
         "timeout_is_quiet_while_progress_is_recent",
         "unbind_ioctl_fails_closed_without_the_device_node",
         "write_summary_preserves_an_existing_nonblocking_mode",
@@ -218,6 +222,20 @@ PREAMBLE = '''#define _DARWIN_C_SOURCE 1
 #define MSG_NOSIGNAL 0
 #endif
 #include "d200_video_stream.h"
+
+/* Virtual CLOCK_MONOTONIC. The core reads time only through `monotonic_ns`, which calls
+ * clock_gettime; routing that one call here makes every time-dependent case deterministic. It
+ * starts at one second, younger than every agent budget, as on a freshly booted CI runner (whose
+ * real clock once read 27 s and broke a case that assumed 31 s of uptime), and moves only when the
+ * driver calls clock_advance, so neither boot age nor scheduler preemption can reach a verdict. */
+static uint64_t harness_clock_ns = UINT64_C(1000000000);
+static int harness_clock_gettime(clockid_t id, struct timespec *t) {
+    if (id != CLOCK_MONOTONIC) abort();
+    t->tv_sec = (time_t)(harness_clock_ns / UINT64_C(1000000000));
+    t->tv_nsec = (long)(harness_clock_ns % UINT64_C(1000000000));
+    return 0;
+}
+#define clock_gettime harness_clock_gettime
 '''
 
 DRIVER = r'''/* Host driver for the extracted production core of device/d200-color-agent.c.
@@ -250,6 +268,8 @@ static void check(const char *name, int ok) {
         printf("CASE %s FAIL\n", name);
     }
 }
+
+static void clock_advance(uint64_t ns) { harness_clock_ns += ns; }
 
 static void emit_json(const char *label, const char *json) {
     printf("JSON %s %s", label, json);
@@ -1066,6 +1086,10 @@ static void test_cleanup(void) {
 
 static void test_predicates(void) {
     struct fixture f;
+    const uint64_t second = UINT64_C(1000000000);
+    uint8_t partial = 0;
+    uint8_t fragment[4] = {7, 7, 7, 7};
+    uint8_t payload[8];
 
     fixture_start(&f, 30, 1);
     drain_output(f.s, f.fd[0]);
@@ -1075,18 +1099,52 @@ static void test_predicates(void) {
     f.s->deadline = 0;
     check("poll_timeout_is_immediate_when_overdue", color_poll_timeout(f.s) == 0);
     f.s->deadline = monotonic_ns() + UINT64_C(5000000);
-    {
-        int timeout = color_poll_timeout(f.s);
-        check("poll_timeout_tracks_the_remaining_slice", timeout > 0 && timeout <= 10);
-    }
-    f.s->period = UINT64_C(1000000000) / 30;
-    f.s->progress = monotonic_ns();
+    check("poll_timeout_tracks_the_remaining_slice", color_poll_timeout(f.s) == 5);
+    /* Rounding down would wake poll before the deadline and spin once more for nothing. */
+    f.s->deadline = monotonic_ns() + UINT64_C(4000001);
+    check("poll_timeout_rounds_a_partial_millisecond_up", color_poll_timeout(f.s) == 5);
+    f.s->pacing = 0;
+
+    /* The progress budget is 30 s at this frame rate, measured from the last progress: the READY
+     * flush in fixture_start. It must hold exactly at the boundary, whatever the host's uptime. */
     check("timeout_is_quiet_while_progress_is_recent", color_timeout(f.s) == 0);
-    {
-        uint64_t now = monotonic_ns();
-        f.s->progress = now > UINT64_C(31000000000) ? now - UINT64_C(31000000000) : 0;
-    }
+    clock_advance(30 * second - 1);
+    check("timeout_is_quiet_until_the_progress_budget_is_spent", color_timeout(f.s) == 0);
+    clock_advance(1);
     check("timeout_fires_after_the_progress_budget", color_timeout(f.s) != 0);
+    fixture_stop(&f);
+
+    /* A record that starts and never completes is bounded on its own 30 s budget, even while the
+     * stream keeps making progress elsewhere (here: an outgoing record flushed 10 s in). */
+    fixture_start(&f, 30, 1);
+    {
+        int started = send(f.fd[1], &partial, 1, 0) == 1 && color_receive(f.s, f.fd[0]) == 0 &&
+                      f.s->have == 1;
+        clock_advance(10 * second);
+        f.s->progress = monotonic_ns();
+        clock_advance(20 * second - 1);
+        int quiet = color_timeout(f.s) == 0;
+        clock_advance(1);
+        check("timeout_fires_for_a_record_stalled_past_its_budget",
+              started && quiet && color_timeout(f.s) != 0);
+    }
+    fixture_stop(&f);
+
+    /* After EOS the drain budget is max(2 periods + 5 s, 10 s): 10 s at 30 fps, well inside the
+     * 30 s progress budget, so only the drain budget can fire here. */
+    fixture_start(&f, 30, 1);
+    {
+        int eos;
+        d200_vs_put_u64(payload, 1);
+        eos = send_frame(&f, 0, 4, 0, fragment, 4) == 0 && receive_record(&f) == 0 &&
+              send_record(&f, D200_VS_EOS, payload, 8) == 0 && receive_record(&f) == 0 &&
+              f.s->wire.has_eos;
+        clock_advance(10 * second - 1);
+        int quiet = color_timeout(f.s) == 0;
+        clock_advance(1);
+        check("timeout_fires_once_the_eos_drain_floor_is_spent",
+              eos && quiet && color_timeout(f.s) != 0);
+    }
     fixture_stop(&f);
 }
 
@@ -1156,6 +1214,13 @@ def _extract_core() -> str:
     stop = source.find(CORE_END)
     assert 0 <= start < stop, f"cannot locate the production core inside {AGENT}"
     core = source[start:stop]
+    # The PREAMBLE's virtual clock replaces clock_gettime, so every verdict is deterministic only
+    # while that one CLOCK_MONOTONIC call is the core's sole time source.
+    assert core.count("clock_gettime(") == 1 and "clock_gettime(CLOCK_MONOTONIC," in core, (
+        "the core no longer reads time through exactly one clock_gettime(CLOCK_MONOTONIC, ...)"
+    )
+    other_clock = re.search(r"\b(?:time|gettimeofday|clock|mach_absolute_time)\s*\(", core)
+    assert other_clock is None, f"the core reads a clock the harness cannot pin: {other_clock}"
     assert "/* STREAM_CORE_BEGIN" in core, "the slice stops short of the STREAM_CORE_BEGIN marker"
     for token in FORBIDDEN_IN_CORE:
         assert token not in core, (
