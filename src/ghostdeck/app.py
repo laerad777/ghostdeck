@@ -380,7 +380,15 @@ def playlist_normalize(items) -> list[dict]:
                 existing["live"] = True
             continue
         seen[key] = len(out)
-        out.append(playlist_entry(key, title, channel, duration, live=live))
+        # Fields are already stripped and the duration parsed: build the row directly instead of
+        # sending it through playlist_entry for a second parse and strip. The key can still end in
+        # whitespace (a decoded ?v= value), so it keeps playlist_entry's strip.
+        entry = {"source": key.strip(), "title": title, "channel": channel}
+        if duration > 0:
+            entry["duration"] = round(duration, 3)
+        elif live:
+            entry["live"] = True
+        out.append(entry)
     return out
 
 
