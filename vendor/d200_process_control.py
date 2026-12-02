@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import fcntl
 import json
 import os
 import secrets
@@ -165,6 +164,8 @@ def _pid_alive(pid):
     """
     if type(pid) is not int or not 0 < pid <= PID_MAX:
         return False
+    if os.name != "posix":
+        raise RuntimeError("process liveness checks require POSIX signals")
     try:
         os.kill(pid, 0)
     except (OSError, OverflowError, ValueError):
@@ -531,6 +532,10 @@ def managed_device_admission(*, state_path=HOST_STATE, lock_path=None):
     accepted for call compatibility and is not the lock location -- the lock always
     lives under the state root, never beside the published host record.
     """
+    if os.name != "posix":
+        raise DeviceAdmissionError("device admission requires POSIX locks and file ownership")
+    import fcntl
+
     target = Path(lock_path) if lock_path is not None else admission_lock_path()
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = _open_admission_lock(target)

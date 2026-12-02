@@ -18,7 +18,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import signal
 import stat
 import subprocess
 import sys
@@ -76,11 +75,8 @@ def _hold_in_child(lock_path):
     return child
 
 
-def _stop_child(child, sig=signal.SIGKILL):
-    try:
-        os.kill(child.pid, sig)
-    except ProcessLookupError:
-        pass
+def _stop_child(child):
+    child.kill()
     child.wait(timeout=10)
     child.stdin.close()
     child.stdout.close()

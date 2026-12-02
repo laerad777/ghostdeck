@@ -753,6 +753,8 @@ def _refuse_pending_bridge_cleanup() -> None:
 
 def _process_still_exists(pid: int) -> bool:
     """Only ESRCH proves exit; unreadable argv or EPERM does not."""
+    if os.name != "posix":
+        raise RuntimeError("process liveness checks require POSIX signals")
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

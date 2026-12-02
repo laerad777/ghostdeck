@@ -5,7 +5,6 @@ import argparse
 import collections
 from contextlib import contextmanager, ExitStack
 import errno
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -519,6 +518,10 @@ class DeviceProxy:
         `O_NOFOLLOW` refuses to follow -- is not proof either way, so the reap is
         skipped rather than run unguarded.
         """
+        if os.name != 'posix':
+            return False  # Cannot prove exclusive ownership on this host.
+        import fcntl
+
         check = getattr(os, 'O_NOFOLLOW', 0)
         try:
             descriptor = os.open(admission_lock_path(), os.O_RDWR | check)
@@ -2676,6 +2679,8 @@ def _pid_alive(pid):
     """
     if type(pid) is not int or pid <= 0:
         return True
+    if os.name != 'posix':
+        return True  # Unknown owner: kill(pid, 0) is not a liveness probe on Windows.
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -2724,11 +2729,13 @@ class BridgeHandler(socketserver.StreamRequestHandler):
                                   capability=owner.capability, reason=11))
 
 
-class BridgeServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+class BridgeServer(socketserver.ThreadingMixIn, getattr(socketserver, 'UnixStreamServer', object)):
     daemon_threads = True
     allow_reuse_address = False
 
     def __init__(self, path, state):
+        if not hasattr(socketserver, 'UnixStreamServer'):
+            raise RuntimeError('the bridge requires Unix-domain sockets')
         self.path = Path(path)
         self.state = state
         # The exact endpoint this instance bound; None until bind() succeeds.
@@ -2861,6 +2868,8 @@ def main():
     parser.add_argument('--hid-vid', type=_hex16, default=0x2207)
     parser.add_argument('--hid-pid', type=_hex16, default=0x0019)
     arguments = parser.parse_args()
+    if os.name != 'posix':
+        parser.error('the bridge requires a POSIX host')
     # Refuse before any device effect: a live bridge keeps its endpoint.
     if socket_listener_live(arguments.socket):
         print(f'bridge_socket_in_use path={arguments.socket}', file=sys.stderr, flush=True)
