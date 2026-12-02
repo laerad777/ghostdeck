@@ -89,13 +89,12 @@ def device_serial() -> str | None:
 def adb_devices() -> list[tuple[str, str]]:
     """(serial, state) pairs from `adb devices`, or [] when adb is unusable.
 
-    Total by design: this is called from `observe()` on every stage, so a missing adb must
-    not escape as an OSError from inside a diagnostic. The caller decides what a missing
-    adb means; `main()` checks for it up front.
+    Called from `observe()` on every stage, including teardown. Missing or stalled adb
+    must not prevent the verifier from continuing its checks or restoring the deck.
     """
     try:
-        out = subprocess.run(["adb", "devices"], capture_output=True, text=True).stdout
-    except OSError:
+        out = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
         return []
     rows = []
     for line in out.splitlines()[1:]:
