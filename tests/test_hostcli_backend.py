@@ -227,6 +227,22 @@ def test_status_annotates_an_offline_transport(monkeypatch, capsys, home):
     assert "power-cycle" in captured.err, captured
 
 
+def test_status_leaves_a_resting_hid_deck_alone(monkeypatch, capsys):
+    from ghostdeck import play, studio
+
+    def no_adb(**kwargs):
+        pytest.fail("status must not probe ADB for an HID-mode deck")
+
+    monkeypatch.setattr(play, "deck_transport", no_adb)
+    monkeypatch.setattr(studio, "running", lambda: False)
+    monkeypatch.setattr(studio, "copy_exists", lambda: True)
+    monkeypatch.setattr(play, "playing", lambda: False)
+    assert _run(monkeypatch, REAL_DECK, "status") == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "usb=hid shim=down copy=yes playing=no"
+    assert captured.err == ""
+
+
 def test_status_still_exits_zero_for_a_usable_deck(monkeypatch, capsys, home):
     _stub_transport(monkeypatch, "ABC123XYZ", "device")
     code = _run(monkeypatch, WEDGED_DECK, "status")

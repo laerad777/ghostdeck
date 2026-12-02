@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 
 from ghostdeck import devicebuild
@@ -64,12 +65,14 @@ def main(argv: list[str] | None = None) -> int:
     p_play = sub.add_parser("play")
     p_play.add_argument("source")
     p_play.add_argument("--fit", choices=("auto", "pad", "cover"), default="auto")
-    p_play.add_argument("--start", type=float, default=0)
+    p_play.add_argument("--start", type=float, default=0, help="start offset in seconds (finite and non-negative)")
     p_play.add_argument("--crop", default="auto")
     p_play.add_argument("--no-loop", action="store_true")
     p_play.add_argument("--volume", type=float, default=1.0)
     p_play.add_argument("--mute", action="store_true")
     args = parser.parse_args(argv)
+    if args.cmd == "play" and (not math.isfinite(args.start) or args.start < 0):
+        p_play.error("--start must be finite and non-negative")
     try:
         with lifecycle.command(args.cmd) as operation:
             if operation is not None:
