@@ -217,7 +217,11 @@ require_static_library_arm() {  # require_static_library_arm <path-to-.a>
 
     PROBE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tjprobe.XXXXXX") \
         || die "cannot create a temp directory to inspect $1"
-    trap 'rm -rf "$PROBE_DIR"' EXIT INT TERM
+    # INT/TERM must *exit*: a handler that only removes the directory makes the shell resume
+    # the script after the signal, which then reports a bogus "cannot verify" (or keeps building).
+    trap 'rm -rf "$PROBE_DIR"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     # Listing the members needs no external tool: the loop below stops after 40
     # inspected members. `head` used to bound a pipeline here, and on a host without

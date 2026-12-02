@@ -795,6 +795,30 @@ def test_recipe_leaves_no_temp_files_behind(tmp_path):
     assert list(probe_root.iterdir()) == [], "the recipe leaked its member-probe directory"
 
 
+def test_recipe_stops_on_sigterm_during_the_member_probe_and_cleans_up(tmp_path):
+    """A `trap ... TERM` that only removes the probe directory makes the shell *resume* the
+    script after the signal; the recipe must die with 128+15 instead of carrying on."""
+    probe_root = tmp_path / "private-tmp-term"
+    probe_root.mkdir()
+    fake_ar = tmp_path / "fake-ar"
+    fake_ar.write_text(
+        '#!/bin/sh\nif [ "$1" = t ]; then echo member.o; exit 0; fi\nkill -TERM "$PPID"\nsleep 1\nexit 1\n',
+        encoding="utf-8",
+    )
+    fake_ar.chmod(0o755)
+    archive = tmp_path / "lib.a"
+    archive.write_bytes(b"!<arch>\n" + b"\x00" * 16)
+    result = _run_recipe(
+        "--check-abi",
+        str(archive),
+        home=tmp_path,
+        extra_env={"TMPDIR": str(probe_root), "AR": str(fake_ar)},
+    )
+    assert result.returncode == 143, (result.returncode, result.stderr)
+    assert "cannot verify" not in result.stderr
+    assert list(probe_root.iterdir()) == [], "the recipe leaked its member-probe directory"
+
+
 @needs_cross_toolchain
 def test_the_accepting_path_leaves_no_temp_files_behind(tmp_path):
     """Same hygiene check on the path that succeeds and runs to completion."""
