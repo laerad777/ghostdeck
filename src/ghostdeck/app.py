@@ -274,10 +274,13 @@ def sources_in_drop(filenames) -> tuple[list[str], int]:
     for name in filenames or []:
         path = Path(str(name))
         if path.is_dir():
-            inside = [
-                str(child) for child in sorted(path.iterdir(), key=lambda p: p.name.lower())
-                if child.is_file() and not child.name.startswith(".") and media_path_candidate(str(child))
-            ]
+            try:
+                inside = [
+                    str(child) for child in sorted(path.iterdir(), key=lambda p: p.name.lower())
+                    if child.is_file() and not child.name.startswith(".") and media_path_candidate(str(child))
+                ]
+            except OSError:
+                inside = []  # an unreadable folder is one skipped item, not a failed drop
             if inside:
                 found.extend(inside)
             else:
@@ -372,6 +375,8 @@ def playlist_normalize(items) -> list[dict]:
             if duration > 0 and not existing.get("duration"):
                 existing["duration"] = round(duration, 3)
                 existing.pop("live", None)
+            elif live and not existing.get("duration"):
+                existing["live"] = True
             continue
         seen[key] = len(out)
         out.append(playlist_entry(key, title, channel, duration, live=live))
@@ -583,11 +588,13 @@ def fetch_thumbnail(source: str, root: Path | None = None, fetch=None, probe=Non
                 return None
             length = source_duration(local, probe=probe)
             runner = subprocess.run if probe is None else probe
-            runner(
+            grab = runner(
                 ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, length * 0.1):.2f}", "-i", local,
                  "-frames:v", "1", "-vf", "scale=320:-2", "-f", "mjpeg", str(tmp)],
                 capture_output=True, timeout=15, check=False,
             )
+            if getattr(grab, "returncode", 0) not in (0, None):
+                return None  # a failed extractor can leave a truncated frame; do not cache it
             if not tmp.is_file() or tmp.stat().st_size == 0:
                 return None
         os.replace(tmp, path)
@@ -1246,7 +1253,7 @@ def _file_identity(path: str, probe=None) -> tuple[str, str]:
         channel = str(tags.get("artist") or tags.get("album_artist") or "").strip()
         if title:
             return title, channel
-    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError):
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, ValueError, TypeError, AttributeError):
         pass
     return Path(path).stem, ""
 
@@ -1286,7 +1293,7 @@ def deck_has_picture(path: Path = HOST_STATE) -> bool:
         wall = float(data.get("playheadAt") or 0.0)
     except (TypeError, ValueError):
         wall = 0.0
-    if wall <= 0 or (time.time() - wall) > 2.5:
+    if not math.isfinite(wall) or wall <= 0 or (time.time() - wall) > 2.5:
         return False
     diag = data.get("diagnostics") if isinstance(data.get("diagnostics"), dict) else {}
     try:
@@ -1443,9 +1450,12 @@ def source_length(source: str, probe=None) -> tuple[float, bool]:
             return 0.0, False
     except (OSError, subprocess.TimeoutExpired):
         return 0.0, False
+    returncode = getattr(result, "returncode", None)
+    if returncode is not None and returncode != 0:
+        return 0.0, False
     raw = (result.stdout or "").strip()
     length = parse_duration(raw)
-    live = bool(watch) and length <= 0 and raw == "NA" and getattr(result, "returncode", 1) == 0
+    live = bool(watch) and length <= 0 and raw == "NA" and returncode == 0
     return length, live
 
 
@@ -1627,7 +1637,7 @@ def youtube_playlist_page(href: str) -> str:
 def youtube_playlist_entries(href: str, run=None, limit: int = 200) -> list[dict[str, str]]:
     """Watch URLs for a playlist page, via yt-dlp. Empty on failure."""
     page = youtube_playlist_page(href)
-    if not page:
+    if not page or limit <= 0:
         return []
     runner = subprocess.run if run is None else run
     try:

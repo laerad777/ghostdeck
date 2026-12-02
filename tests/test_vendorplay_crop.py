@@ -296,7 +296,6 @@ def test_the_volume_command_really_changes_ffmpegs_gain():
     """Run the exact command string against the speaker's own filter graph and measure the level."""
     import shutil
     import subprocess
-    import time
 
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg is not installed")
@@ -304,15 +303,21 @@ def test_the_volume_command_really_changes_ffmpegs_gain():
     args = type("Args", (), {"loop": False, "start": 0, "duration": 0, "quality": 12, "volume": 1.0})()
     graph = play.audio_filter(args) + ",astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level"
     speaker = subprocess.Popen(
-        ["ffmpeg", "-v", "info", "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+        ["ffmpeg", "-v", "info", "-re", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.2",
          "-filter:a", graph, "-f", "null", "-"],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
-    time.sleep(1.5)
+    head = []
+    for raw in speaker.stderr:
+        line = raw.decode(errors="replace")
+        head.append(line)
+        if "RMS_level=" in line:
+            break
     assert play.apply_encoder_volume(speaker, 0.25) is True
     _, err = speaker.communicate(timeout=20)
-    levels = [float(line.rsplit("=", 1)[1]) for line in err.decode().splitlines() if "RMS_level=" in line]
-    assert len(levels) > 4, err.decode()[-500:]
+    full_err = "".join(head) + err.decode(errors="replace")
+    levels = [float(line.rsplit("=", 1)[1]) for line in full_err.splitlines() if "RMS_level=" in line]
+    assert len(levels) > 4, full_err[-500:]
     # 0.25 of the amplitude is -12 dB; the level must drop by about that while the process keeps running.
     assert levels[-1] < levels[0] - 10, levels
 

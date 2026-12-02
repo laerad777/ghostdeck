@@ -561,3 +561,75 @@ def test_claim_replaced_during_open_cancels_owned_player(tmp_path, monkeypatch, 
     with pytest.raises(RuntimeError, match='ownership changed'):
         play.start_play(str(_source(tmp_path)))
     assert children[0].poll() is not None
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), -1.0])
+def test_start_play_rejects_a_bad_start_before_touching_the_running_session(
+    tmp_path, monkeypatch, deck_home, bad
+):
+    """`--start inf|nan|-1` used to reach the vendor player (which rejects it) only after
+    `_kill_play` had already ended the session that was running; nan and negatives were silently
+    dropped and playback began at 0. Same rule as the player: finite and >= 0, checked first."""
+    from ghostdeck import devicebuild, play, usb
+
+    touched = []
+
+    def tripwire(name):
+        def hit(*args, **kwargs):
+            touched.append(name)
+            raise AssertionError(f"{name} ran before --start was validated")
+        return hit
+
+    monkeypatch.setattr(play, "_kill_play", tripwire("_kill_play"))
+    monkeypatch.setattr(usb, "detect", tripwire("usb.detect"))
+    monkeypatch.setattr(devicebuild, "ensure", tripwire("devicebuild.ensure"))
+    monkeypatch.setattr(play.subprocess, "Popen", tripwire("Popen"))
+
+    with pytest.raises(RuntimeError, match="--start"):
+        play.start_play(str(_source(tmp_path)), start=bad)
+    assert touched == []
+
+
+@pytest.mark.parametrize("start, expected", [(0, None), (12.5, "12.500")])
+def test_start_play_keeps_the_start_argv_for_valid_values(
+    tmp_path, monkeypatch, deck_home, start, expected
+):
+    from ghostdeck import play
+
+    argvs = []
+
+    class FakePopen:
+        pid = 4242
+
+        def __init__(self, argv, *args, **kwargs):
+            argvs.append(list(argv))
+
+        returncode = None
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            raise subprocess.TimeoutExpired("fake", timeout)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(play, "_kill_play", lambda: None)
+    monkeypatch.setattr(play, "_signal_speakers", lambda: None)
+    monkeypatch.setattr(play.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(play, "VENDOR_PLAY", _player(tmp_path, "pass\n"))
+    monkeypatch.setattr(play.time, "sleep", lambda s: None)
+    try:
+        play.start_play(str(_source(tmp_path)), start=start)
+    except Exception:
+        pass  # post-launch bookkeeping is out of scope; only the argv matters
+    assert argvs, "Popen was never reached"
+    argv = argvs[0]
+    if expected is None:
+        assert "--start" not in argv
+    else:
+        assert argv[argv.index("--start") + 1] == expected

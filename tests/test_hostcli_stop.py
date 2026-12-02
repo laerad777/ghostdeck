@@ -436,6 +436,28 @@ def _ours() -> subprocess.Popen:
     return subprocess.Popen(["/bin/sleep", "60"])
 
 
+def _lstart(proc: subprocess.Popen):
+    from ghostdeck import play
+
+    return play._probe_start_time(proc.pid)[0]
+
+
+def _wait_ready(proc: subprocess.Popen, ceiling: float = 5.0) -> None:
+    """Poll until `ps` reports a start time for the child (instead of a fixed settle sleep)."""
+    deadline = time.monotonic() + ceiling
+    while _lstart(proc) is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
+def _wait_gone(proc: subprocess.Popen, ceiling: float = 5.0) -> None:
+    """Poll until `ps` no longer reports the (already reaped) child."""
+    from ghostdeck import play
+
+    deadline = time.monotonic() + ceiling
+    while play._probe_start_time(proc.pid) != (None, None) and time.monotonic() < deadline:
+        time.sleep(0.01)
+
+
 def _record(pid: int, home: Path) -> dict:
     """Record a sidecar for `pid` the way `start_play()` does, returning what it wrote.
 
@@ -471,7 +493,7 @@ def test_stop_does_not_kill_a_recycled_pid(tmp_path):
     """
     victim = _victim()
     try:
-        time.sleep(0.2)
+        _wait_ready(victim)
         result, calls, home = _cli(HAPPY_ADB, tmp_path, "stop", pre_state={"play_pid": victim.pid})
         assert result.returncode != 0, result.stdout
         assert "cannot verify" in result.stderr
@@ -490,7 +512,7 @@ def test_stop_does_not_kill_a_recycled_pid(tmp_path):
 def test_status_reports_playing_no_for_a_recycled_pid(tmp_path):
     victim = _victim()
     try:
-        time.sleep(0.2)
+        _wait_ready(victim)
         result, calls, _ = _cli(HAPPY_ADB, tmp_path, "status", pre_state={"play_pid": victim.pid})
         # The two properties this test exists for: an unclassifiable pid is not a running player, and
         # `status` is a read-only command that never touches the device.
@@ -519,7 +541,7 @@ def test_stop_preserves_pid_and_fails_when_ps_is_unavailable(tmp_path):
     """C-102: with `ps` off PATH the identity is undeterminable, so the pid must survive."""
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         # A sidecar that *would* match, so the only reason to be unsure is ps itself.
         recorded = _record(ours.pid, tmp_path / "home")
         assert recorded["pid"] == ours.pid
@@ -553,7 +575,7 @@ def test_kill_play_raises_and_erases_nothing_when_identity_is_unknown(tmp_path, 
     monkeypatch.setattr(state, "STATE_PATH", home / ".ghostdeck" / "state.json")
     victim = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(victim)
         state.save({"play_pid": victim.pid})
         monkeypatch.setattr(play, "_probe_start_time", lambda pid: (None, "ps could not be run"))
         with pytest.raises(RuntimeError) as excinfo:
@@ -591,7 +613,7 @@ def test_stranger_with_vendor_path_in_argv_is_not_signalable(tmp_path):
         [sys.executable, "-c", "import time; time.sleep(120)", str(play.VENDOR_PLAY)]
     )
     try:
-        time.sleep(0.4)
+        _wait_ready(stranger)
         argv = subprocess.run(
             ["ps", "-o", "command=", "-ww", "-p", str(stranger.pid)],
             capture_output=True,
@@ -625,14 +647,22 @@ def test_stranger_recycling_a_recorded_pid_is_not_signalable(tmp_path):
     (home / ".ghostdeck").mkdir(parents=True, exist_ok=True)
     first = _ours()
     try:
-        time.sleep(0.4)
+        _wait_ready(first)
         recorded = _record(first.pid, home)
         first.kill()
         first.wait()
-        time.sleep(1.2)  # let lstart advance past its one-second resolution
-        second = _ours()
+        # Poll for a fresh child whose lstart differs from the recorded one (bounded), instead of
+        # a fixed pause past the one-second resolution; a persistent collision still skips below.
+        deadline = time.monotonic() + 5
+        while True:
+            second = _ours()
+            _wait_ready(second)
+            if _lstart(second) != recorded["lstart"] or time.monotonic() > deadline:
+                break
+            second.kill()
+            second.wait()
+            time.sleep(0.05)
         try:
-            time.sleep(0.4)
             # A-144: read the start time with the PRODUCT's own oracle, not a second hand-rolled `ps`
             # call. `recorded` came from `_probe_start_time`, which pins `LC_ALL=C, TZ=UTC`; a local
             # read that pins only the locale returns a LOCAL-time string, so under a non-UTC ambient
@@ -678,7 +708,7 @@ def test_forged_sidecar_with_wrong_lstart_is_not_ours(tmp_path, monkeypatch):
 
     victim = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(victim)
         monkeypatch.setattr(play.gdstate, "HOME", tmp_path / ".ghostdeck")
         play._write_identity({"pid": victim.pid, "lstart": "Thu Jan  1 00:00:00 1970"})
         assert play._is_our_player(victim.pid) is False
@@ -697,7 +727,7 @@ def test_genuine_player_round_trip_is_recognised_and_stopped(tmp_path):
     """(c): recorded sidecar -> identity True -> `stop` really terminates the player."""
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         (tmp_path / "home").mkdir(exist_ok=True)
         recorded = _record(ours.pid, tmp_path / "home")
         assert recorded == json.loads((tmp_path / "home" / ".ghostdeck" / "play.pid").read_text())
@@ -737,7 +767,7 @@ def test_sidecar_is_written_0600_and_atomically(tmp_path, monkeypatch):
     monkeypatch.setattr(play.gdstate, "HOME", tmp_path / ".ghostdeck")
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         play._record_identity(ours.pid)
         path = tmp_path / ".ghostdeck" / "play.pid"
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -775,7 +805,7 @@ def test_stop_does_not_signal_recycled_pid_even_when_no_device(tmp_path):
     """
     victim = _victim()
     try:
-        time.sleep(0.2)
+        _wait_ready(victim)
         result, calls, _ = _cli(
             NO_DEVICE_ADB, tmp_path, "stop", pre_state={"play_pid": victim.pid}, deck_serial=None
         )
@@ -794,7 +824,7 @@ def test_stale_dead_pid_is_cleared_without_ps_noise(tmp_path):
     dead = _ours()
     dead.kill()
     dead.wait()
-    time.sleep(0.2)
+    _wait_gone(dead)
     # A pid that no longer exists is classifiable, so forge a plausible "recorded" pair for it.
     recorded = {"pid": dead.pid, "lstart": "Thu Jan  1 00:00:00 1970"}
     result, calls, home = _cli(
@@ -819,7 +849,7 @@ def test_start_time_is_timezone_independent(tmp_path, monkeypatch):
 
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         monkeypatch.setenv("TZ", "Asia/Seoul")
         under_seoul = play._probe_start_time(ours.pid)
         monkeypatch.setenv("TZ", "UTC")
@@ -844,7 +874,7 @@ def test_identity_survives_a_timezone_change_between_record_and_stop(tmp_path, m
     """
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         monkeypatch.setenv("TZ", "Asia/Seoul")
         recorded = _record(ours.pid, tmp_path / "home")
         assert recorded["pid"] == ours.pid
@@ -880,7 +910,7 @@ def test_stop_runs_the_device_cleanup_even_when_the_identity_is_unknown(tmp_path
     """
     victim = _victim()
     try:
-        time.sleep(0.3)
+        _wait_ready(victim)
         # A live pid with no recorded identity: the genuinely undeterminable case.
         result, calls, home = _cli(HAPPY_ADB, tmp_path, "stop", pre_state={"play_pid": victim.pid})
         assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
@@ -900,7 +930,7 @@ def test_stop_reports_both_the_identity_and_a_failed_cleanup(tmp_path):
     """The two failures are independent: neither may hide the other."""
     victim = _victim()
     try:
-        time.sleep(0.3)
+        _wait_ready(victim)
         result, calls, _ = _cli(FAILING_ADB, tmp_path, "stop", pre_state={"play_pid": victim.pid})
         assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
         assert "adb: device offline" in result.stderr, result.stderr
@@ -950,7 +980,7 @@ def test_cleanup_device_times_out_on_a_wedged_adb_server(tmp_path, monkeypatch):
 
     bin_dir = _wedged_adb(tmp_path)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin:/bin")
-    monkeypatch.setattr(play, "_ADB_TIMEOUT", 3.0)
+    monkeypatch.setattr(play, "_ADB_TIMEOUT", 0.4)
     # In-process, so the USB layer is patched in place: the deck must be identified before the
     # wedged `shell` call is reached, or the refusal would pre-empt the timeout under test.
     monkeypatch.setattr(
@@ -965,7 +995,7 @@ def test_cleanup_device_times_out_on_a_wedged_adb_server(tmp_path, monkeypatch):
     message = str(excinfo.value)
     assert "timed out" in message, message
     assert "setprop ctl.stop zkswe" in message, message
-    assert elapsed < 10, f"the timeout did not bound the call: {elapsed:.1f}s"
+    assert elapsed < 3, f"the timeout did not bound the call: {elapsed:.1f}s"
 
 
 def test_cleanup_device_tolerates_a_listing_that_times_out(tmp_path, monkeypatch):
@@ -978,7 +1008,7 @@ def test_cleanup_device_tolerates_a_listing_that_times_out(tmp_path, monkeypatch
 
     bin_dir = _wedged_adb(tmp_path, hang_listing=True)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin:/bin")
-    monkeypatch.setattr(play, "_ADB_TIMEOUT", 3.0)
+    monkeypatch.setattr(play, "_ADB_TIMEOUT", 0.4)
     monkeypatch.setattr(
         play.usb, "detect", lambda: {"serial": SERIAL, "vid": 0x18D1, "pid": 0xD002, "mode": "adb"}
     )
@@ -986,7 +1016,7 @@ def test_cleanup_device_tolerates_a_listing_that_times_out(tmp_path, monkeypatch
     start = time.monotonic()
     play._cleanup_device()  # must not raise
     elapsed = time.monotonic() - start
-    assert elapsed < 10, f"the listing timeout did not bound the call: {elapsed:.1f}s"
+    assert elapsed < 3, f"the listing timeout did not bound the call: {elapsed:.1f}s"
 
 
 # --- A-137: the cleanup must target the deck, not the first device listed ------
@@ -1396,7 +1426,7 @@ def test_stop_keeps_the_player_record_when_the_deck_step_fails(tmp_path):
     """
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         recorded = _record(ours.pid, tmp_path / "home")
         result, calls, home = _cli(
             NO_DEVICE_ADB,
@@ -1422,7 +1452,7 @@ def test_stop_erases_the_record_once_the_deck_is_restored(tmp_path):
     """The other side of A-126: a successful stop still leaves no stale session behind."""
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         recorded = _record(ours.pid, tmp_path / "home")
         result, calls, home = _cli(
             HAPPY_ADB, tmp_path, "stop", pre_state={"play_pid": ours.pid}, sidecar=recorded
@@ -1453,7 +1483,7 @@ def test_stop_does_not_bounce_the_ui_when_the_session_never_releases(tmp_path):
     """
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         recorded = _record(ours.pid, tmp_path / "home")
         result, calls, home = _cli(
             HAPPY_ADB,
@@ -1486,7 +1516,7 @@ def test_stop_keeps_both_failures_when_the_session_wedges_and_identity_is_unveri
     """
     victim = _victim()
     try:
-        time.sleep(0.3)
+        _wait_ready(victim)
         result, calls, _ = _cli(
             HAPPY_ADB,
             tmp_path,
@@ -1532,7 +1562,7 @@ def test_stop_still_restores_the_deck_when_a_live_session_proves_its_release(tmp
     """
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         recorded = _record(ours.pid, tmp_path / "home")
         (tmp_path / "host-state.json").write_text(
             json.dumps({"video": {"status": {"cleanup": "proven"}}}), encoding="utf-8"
@@ -1852,7 +1882,7 @@ def test_stop_does_not_probe_adbd_after_the_bounce(tmp_path):
     """H1: after `ctl.start zkswe`, `stop` watches USB HID and must not hold adbd open."""
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         recorded = _record(ours.pid, tmp_path / "home")
         (tmp_path / "host-state.json").write_text(
             json.dumps({"video": {"status": {"cleanup": "proven"}}}), encoding="utf-8"
@@ -2038,7 +2068,7 @@ def test_stop_refuses_when_the_gadget_stays_adb_after_the_bounce(tmp_path):
     """
     ours = _ours()
     try:
-        time.sleep(0.3)
+        _wait_ready(ours)
         recorded = _record(ours.pid, tmp_path / "home")
         (tmp_path / "host-state.json").write_text(
             json.dumps({"video": {"status": {"cleanup": "proven"}}}), encoding="utf-8"

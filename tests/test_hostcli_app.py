@@ -353,6 +353,23 @@ def test_a_drop_yields_the_media_it_holds_and_says_what_it_skipped(tmp_path):
     assert drop_note(0, 2) == "영상 파일이 아닙니다. mp4 · mkv · mov · webm · m4v 파일을 놓으십시오."
 
 
+def test_an_unreadable_folder_is_one_skipped_item_not_a_failed_drop(tmp_path, monkeypatch):
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    before, after = tmp_path / "a.mp4", tmp_path / "z.mkv"
+    for clip in (before, after):
+        clip.write_bytes(b"x")
+    listing = Path.iterdir
+
+    def iterdir(path):
+        if path == folder:
+            raise PermissionError("unreadable folder")
+        return listing(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert sources_in_drop([str(before), str(folder), str(after)]) == ([str(before), str(after)], 1)
+
+
 def test_a_track_removed_from_the_queue_is_not_put_back_by_the_poll():
     """The poll re-added whatever the deck played if it was missing from the queue, so deleting the
     playing row came back at the end 2s later (measured 9 -> 10 rows)."""
@@ -921,6 +938,26 @@ def test_file_identity_falls_back_to_the_stem():
     assert (title, channel) == ("iris", "")
 
 
+def test_file_identity_falls_back_on_timeout_and_preserves_tags():
+    import subprocess as sp
+
+    seen_timeouts: list[int | float | None] = []
+
+    def timed_out(*_a, **kw):
+        seen_timeouts.append(kw.get("timeout"))
+        raise sp.TimeoutExpired("ffprobe", 5)
+
+    assert source_identity("/tmp/clips/iris.mp4", probe=timed_out) == ("iris", "")
+    assert seen_timeouts == [5]
+
+    def tagged(argv, **kw):
+        assert kw.get("timeout") == 5
+        payload = json.dumps({"format": {"tags": {"title": "Iris", "artist": "Studio"}}})
+        return sp.CompletedProcess(argv, 0, payload, "")
+
+    assert source_identity("/tmp/clips/iris.mp4", probe=tagged) == ("Iris", "Studio")
+
+
 def test_playlist_title_and_channel_are_separate_lines():
     item = {"source": "https://www.youtube.com/watch?v=x",
             "title": "Never Gonna Give You Up", "channel": "Rick Astley"}
@@ -983,6 +1020,24 @@ def test_youtube_playlist_entries_use_flat_yt_dlp():
         "https://www.youtube.com/watch?v=bbb",
     ]
     assert items[0]["title"] == "One"
+
+
+def test_youtube_playlist_entries_nonpositive_limit_skips_probe():
+    calls = []
+
+    def run(argv, **_k):
+        calls.append(argv)
+        class Result:
+            stdout = json.dumps({"entries": [{"id": "aaa"}, {"id": "bbb"}]})
+        return Result()
+
+    url = "https://www.youtube.com/playlist?list=PLabc"
+    assert youtube_playlist_entries(url, run=run, limit=0) == []
+    assert youtube_playlist_entries(url, run=run, limit=-3) == []
+    assert calls == []
+    items = youtube_playlist_entries(url, run=run, limit=1)
+    assert [playlist_source(item) for item in items] == ["https://www.youtube.com/watch?v=aaa"]
+    assert len(calls) == 1
 
 
 def test_playlist_extend_skips_sources_already_queued():
@@ -1129,6 +1184,16 @@ def test_deck_has_picture_ignores_a_stale_host_receipt(tmp_path):
         encoding="utf-8",
     )
     assert deck_has_picture(path) is False
+
+
+def test_deck_has_picture_rejects_an_undefined_receipt_time(tmp_path):
+    path = tmp_path / "host.json"
+    for stamp in ("NaN", "Infinity", "-Infinity"):
+        path.write_text(
+            json.dumps({"phase": "active", "playheadAt": stamp, "diagnostics": {"framesSent": 2}}),
+            encoding="utf-8",
+        )
+        assert deck_has_picture(path) is False, stamp
 
 
 def test_abandon_host_session_marks_a_leftover_active_receipt(tmp_path):
@@ -1561,6 +1626,25 @@ def test_local_file_still_is_one_ffmpeg_frame(tmp_path):
     assert "-frames:v" in grab
 
 
+def test_failed_frame_extractor_is_not_cached_and_retries(tmp_path):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")
+    root = tmp_path / "thumbs"
+    ok = []
+
+    def probe(argv, **_kwargs):
+        if argv[0] == "ffprobe":
+            return type("R", (), {"stdout": "10\n", "returncode": 0})()
+        Path(argv[-1]).write_bytes(b"frame" if ok else b"partial")
+        return type("R", (), {"returncode": 0 if ok else 1})()
+
+    assert fetch_thumbnail(str(clip), root=root, probe=probe) is None
+    assert list(root.glob("*.jpg")) == [] and list(root.glob("*.part")) == []
+    ok.append(True)
+    path = fetch_thumbnail(str(clip), root=root, probe=probe)
+    assert path is not None and path.read_bytes() == b"frame"
+
+
 def test_the_window_is_the_card_layout_not_the_phone_console():
     text = Path(__file__).resolve().parents[1].joinpath("src/ghostdeck/app.py").read_text(encoding="utf-8")
     assert "L = Layout(*LAYOUT_DEFAULT)" in text
@@ -1750,6 +1834,19 @@ def test_only_a_clean_no_length_answer_marks_a_row_live():
     assert source_length("/tmp/clip.mp4", probe=answer("NA\n")) == (0.0, False), "only YouTube can be live"
 
 
+def test_failed_probe_ignores_numeric_partial_stdout():
+    watch = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+
+    def answer(stdout, code):
+        def probe(argv, **_k):
+            return type("R", (), {"stdout": stdout, "returncode": code})()
+        return probe
+
+    assert source_length("/tmp/clip.mp4", probe=answer("18.5\n", 1)) == (0.0, False)
+    assert source_length(watch, probe=answer("213\n", 1)) == (0.0, False)
+    assert source_length("/tmp/clip.mp4", probe=answer("18.5\n", 0)) == (18.5, False)
+
+
 def test_stop_is_off_once_the_deck_has_stopped():
     """The card keeps the resume point after ■, but ■ itself has nothing left to stop."""
     stopped = control_states(queue_len=3, selected=0, has_picture=False, has_source=False, busy=False)
@@ -1770,3 +1867,15 @@ def test_menu_bar_stop_is_offered_exactly_when_the_stop_button_is():
                 assert ("정지" in [t for t, a in rows]) is button, (picture, source, busy)
     starting = status_menu_items(has_picture=False, has_source=False, busy=True, window_visible=False)
     assert "정지" in [t for t, a in starting], "a play still starting can be cancelled from the menu bar"
+
+
+def test_normalize_keeps_a_live_probe_from_a_later_duplicate_unless_a_length_wins():
+    src = "/tmp/stream.mp4"
+    live = {"source": src, "live": True}
+    bare = {"source": src, "title": "", "channel": "", "live": True}
+    assert playlist_normalize([src, live]) == [bare]
+    assert playlist_normalize([live, src]) == [bare]
+    timed = {"source": src, "duration": 5}
+    assert playlist_normalize([src, live, timed]) == [
+        {"source": src, "title": "", "channel": "", "duration": 5.0}
+    ]

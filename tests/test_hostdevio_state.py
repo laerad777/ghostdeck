@@ -207,6 +207,15 @@ def test_corrupt_file_falls_back_to_defaults(state_path):
     assert loaded["vhid"]["pid"] is None
 
 
+def test_undecodable_file_falls_back_to_defaults_without_rewriting(state_path):
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_bytes(bytes([255]))
+    loaded = state.load()
+    assert loaded["play_pid"] is None
+    assert loaded["vhid"]["pid"] is None
+    assert state_path.read_bytes() == bytes([255])
+
+
 def test_play_section_and_pid_validation_are_unchanged(state_path):
     _seed(
         state_path,
@@ -223,6 +232,18 @@ def test_play_section_and_pid_validation_are_unchanged(state_path):
     assert loaded["vhid"]["iohid"] is True
     assert "vhid_vid" not in loaded
 
+
+def test_update_mirrors_nested_play_pid_over_loaded_flat_pid(state_path):
+    state.update(play_pid=12)
+    state.update(play={"pid": 19})
+    loaded = state.load()
+    assert (loaded["play_pid"], loaded["play"]["pid"]) == (19, 19)
+    state.update(play_pid=7)
+    loaded = state.load()
+    assert (loaded["play_pid"], loaded["play"]["pid"]) == (7, 7)
+    state.update(play_pid=5, play={"pid": 21})
+    loaded = state.load()
+    assert (loaded["play_pid"], loaded["play"]["pid"]) == (21, 21)
 
 def test_as_pid_bounds_the_accepted_range():
     assert state._as_pid(2**31 - 1) == 2**31 - 1
