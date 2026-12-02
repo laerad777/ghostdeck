@@ -518,6 +518,29 @@ def test_a_rebuilt_agent_source_replaces_the_cached_copy(tmp_path, monkeypatch):
     )
 
 
+def test_an_older_agent_named_by_the_opt_in_replaces_the_cached_copy(tmp_path, monkeypatch):
+    """Pointing the opt-in at a different, older file (a rollback) must stage that file.
+
+    The adopted copy was checked with the compile rule "source newer than output"; `copy2` keeps the
+    previous source's mtime, so any file older than it was silently ignored and the old agent stayed
+    staged for the deck.
+    """
+    _, bindir, _, _ = _stub_devicebuild(monkeypatch, tmp_path)
+    devicebuild._ensure_agent()
+    assert (bindir / "d200-color-agent").read_bytes() == b"agent"
+
+    older = tmp_path / "rollback" / "d200-color-agent"
+    older.parent.mkdir()
+    older.write_bytes(b"agent-v0")
+    past = time.time() - 3600
+    os.utime(older, (past, past))
+    monkeypatch.setenv(devicebuild.AGENT_SOURCE_ENV, str(older))
+    devicebuild._ensure_agent()
+    assert (bindir / "d200-color-agent").read_bytes() == b"agent-v0", (
+        "the cache kept the previously adopted agent instead of the file the opt-in names"
+    )
+
+
 # --------------------------------------------------------------------------- B-107
 # The ABI guards must be real guards: a missing inspection tool may not turn them
 # off. They read the ELF header directly (POSIX `od`) and never consult `file`.
@@ -795,6 +818,30 @@ def test_recipe_leaves_no_temp_files_behind(tmp_path):
     assert list(probe_root.iterdir()) == [], "the recipe leaked its member-probe directory"
 
 
+def test_recipe_stops_on_sigterm_during_the_member_probe_and_cleans_up(tmp_path):
+    """A `trap ... TERM` that only removes the probe directory makes the shell *resume* the
+    script after the signal; the recipe must die with 128+15 instead of carrying on."""
+    probe_root = tmp_path / "private-tmp-term"
+    probe_root.mkdir()
+    fake_ar = tmp_path / "fake-ar"
+    fake_ar.write_text(
+        '#!/bin/sh\nif [ "$1" = t ]; then echo member.o; exit 0; fi\nkill -TERM "$PPID"\nsleep 1\nexit 1\n',
+        encoding="utf-8",
+    )
+    fake_ar.chmod(0o755)
+    archive = tmp_path / "lib.a"
+    archive.write_bytes(b"!<arch>\n" + b"\x00" * 16)
+    result = _run_recipe(
+        "--check-abi",
+        str(archive),
+        home=tmp_path,
+        extra_env={"TMPDIR": str(probe_root), "AR": str(fake_ar)},
+    )
+    assert result.returncode == 143, (result.returncode, result.stderr)
+    assert "cannot verify" not in result.stderr
+    assert list(probe_root.iterdir()) == [], "the recipe leaked its member-probe directory"
+
+
 @needs_cross_toolchain
 def test_the_accepting_path_leaves_no_temp_files_behind(tmp_path):
     """Same hygiene check on the path that succeeds and runs to completion."""
@@ -1055,3 +1102,25 @@ def test_the_hid_backend_has_no_submodule_for_the_same_hole():
     text = (SRC / "ghostdeck" / "usb.py").read_text(encoding="utf-8")
     assert re.search(r"^\s*(import|from)\s+hid\.[A-Za-z_]", text, re.MULTILINE) is None
     assert "import hid\n" in text
+
+
+def test_hid_detection_enumerates_the_bus_once(monkeypatch):
+    """A serial-less HID must not trigger a second full bus enumeration."""
+    calls = []
+
+    class Hid:
+        def enumerate(self, vid, pid):
+            calls.append((vid, pid))
+            return [{"serial_number": None, "path": b"/dev/fake", "interface_number": 0}]
+
+    monkeypatch.setattr(usb, "_hid_module", Hid)
+    monkeypatch.setattr(usb, "_usb_find", lambda vid, pid: None)
+    monkeypatch.setattr(usb, "missing_dependency", lambda: None)
+
+    assert usb.detect() == {
+        "serial": None,
+        "vid": usb.HID_VID,
+        "pid": usb.HID_PID,
+        "mode": "hid",
+    }
+    assert calls == [(usb.HID_VID, usb.HID_PID)]

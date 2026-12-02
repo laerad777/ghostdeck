@@ -151,6 +151,20 @@ def test_adb_devices_is_total_when_adb_is_unusable(harness, monkeypatch):
     assert harness.adb_devices() == []
 
 
+def test_observe_reports_no_adb_devices_when_adb_stalls(harness, monkeypatch, capsys):
+    def stalled(args, *, capture_output, text, timeout):
+        assert timeout == 10
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setattr(harness.subprocess, "run", stalled)
+    monkeypatch.setattr(harness, "device_serial", lambda: "FAKE")
+    monkeypatch.setattr(harness, "device_mode", lambda: "adb")
+
+    harness.observe("before teardown")
+
+    assert capsys.readouterr().out == "  [before teardown] usb=adb serial=yes adb=[]\n"
+
+
 def test_adb_devices_parses_serial_and_state(harness, monkeypatch):
     class _Result:
         stdout = "List of devices attached\nSAMPLE0000000001      device usb:1 transport_id:2\nOTHER\toffline\n"

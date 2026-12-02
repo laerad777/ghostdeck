@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import math
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -135,19 +136,19 @@ def _host_session_active() -> bool:
     return isinstance(data, dict) and str(data.get("phase") or "") == "active"
 
 
+# The vendor player passes --crop verbatim to ffmpeg's crop filter, and its own argument check
+# accepts only plain decimal w:h:x:y rects. Mirror that boundary here: int() would accept Unicode
+# digits, underscores, signs and padding that reach the player byte-for-byte (A-283).
+_CROP_RECT = re.compile(r"[1-9][0-9]*:[1-9][0-9]*:[0-9]+:[0-9]+")
+
+
 def play_crop(crop: str) -> str:
     """auto, none, or a letterbox rect. Junk becomes auto so crop stays on."""
     crop = (crop or "auto").strip()
     if crop in ("auto", "none"):
         return crop
-    parts = crop.split(":")
-    if len(parts) == 4:
-        try:
-            width, height, _x, _y = (int(part) for part in parts)
-        except ValueError:
-            return "auto"
-        if width > 0 and height > 0:
-            return crop
+    if _CROP_RECT.fullmatch(crop):
+        return crop
     return "auto"
 
 def start_play(source: str, fit: str = "auto", start: float = 0.0, loop: bool = True, crop: str = "auto", volume: float = 1.0) -> None:
@@ -321,8 +322,14 @@ def _player_died(returncode: int, log_path: Path, offset: int) -> RuntimeError:
     """The start failure, with the player's own last line (it printed that to its log, not to us)."""
     try:
         with open(log_path, "rb") as handle:
-            handle.seek(offset)
-            tail = handle.read(64 * 1024).decode("utf-8", "replace")
+            handle.seek(0, os.SEEK_END)
+            end = handle.tell()
+            start = max(offset, end - 64 * 1024)
+            handle.seek(start)
+            tail = handle.read(end - start).decode("utf-8", "replace")
+        if start > offset:
+            # The window may begin mid-line; the first fragment is not a line of its own.
+            tail = tail.partition("\n")[2]
     except OSError:
         tail = ""
     # The player also logs JSON diagnostic records; the reason is its one plain `Error: detail` line.

@@ -284,6 +284,18 @@ def test_ensure_store_id_reuses_the_same_uuid(tmp_path):
     second = ensure_store_id(path, lambda: "22222222-2222-2222-2222-222222222222")
     assert first == "11111111-1111-1111-1111-111111111111"
     assert second == first
+    assert path.read_bytes() == b"11111111-1111-1111-1111-111111111111\n"
+
+
+def test_ensure_store_id_replaces_a_damaged_file(tmp_path):
+    path = tmp_path / "webkit-store-id"
+    fresh = "22222222-2222-2222-2222-222222222222"
+    path.write_bytes(b"not-a-uuid\n")
+    assert ensure_store_id(path, lambda: fresh) == fresh
+    assert path.read_text(encoding="utf-8") == fresh + "\n"
+    path.write_bytes(b"\xff\xfe\n")
+    assert ensure_store_id(path, lambda: fresh) == fresh
+    assert path.read_text(encoding="utf-8") == fresh + "\n"
 
 
 def test_playable_source_keeps_youtube_as_a_watch_url():
@@ -394,6 +406,13 @@ def test_play_offset_and_watch_payload():
         "https://www.youtube.com/watch?v=x",
         9.25,
     )
+
+
+def test_parse_watch_payload_treats_a_too_deep_payload_as_malformed():
+    deep = '{"url":"u","x":' + "[" * 5000 + "]" * 5000 + "}"
+    assert parse_watch_payload(deep) == (deep, 0.0)
+    assert parse_watch_payload({"url": "u", "t": 2}) == ("u", 2.0)
+    assert parse_watch_payload("https://youtu.be/x") == ("https://youtu.be/x", 0.0)
 
 
 def test_gui_play_passes_start_and_does_not_loop():
@@ -1139,6 +1158,17 @@ def test_deck_playhead_keeps_moving_after_the_last_host_publish(tmp_path):
     _source, pos, active = deck_playhead(path)
     assert active is True
     assert abs(pos - 20.0) < 0.3
+def test_deck_playhead_treats_nonfinite_publish_time_as_stale(tmp_path):
+    path = tmp_path / "host.json"
+    for stamp in (float("nan"), float("inf"), float("-inf")):
+        path.write_text(
+            json.dumps({"phase": "active", "source": "/tmp/a.mp4", "playheadAt": stamp}),
+            encoding="utf-8",
+        )
+        _source, _pos, active = deck_playhead(path)
+        assert active is False
+
+
 def test_deck_playhead_stays_at_start_until_the_first_frame(tmp_path):
     path = tmp_path / "host.json"
     path.write_text(

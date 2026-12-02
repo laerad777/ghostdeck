@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import math
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -379,7 +381,15 @@ def playlist_normalize(items) -> list[dict]:
                 existing["live"] = True
             continue
         seen[key] = len(out)
-        out.append(playlist_entry(key, title, channel, duration, live=live))
+        # Fields are already stripped and the duration parsed: build the row directly instead of
+        # sending it through playlist_entry for a second parse and strip. The key can still end in
+        # whitespace (a decoded ?v= value), so it keeps playlist_entry's strip.
+        entry = {"source": key.strip(), "title": title, "channel": channel}
+        if duration > 0:
+            entry["duration"] = round(duration, 3)
+        elif live:
+            entry["live"] = True
+        out.append(entry)
     return out
 
 
@@ -1369,7 +1379,8 @@ def deck_playhead(path: Path = HOST_STATE) -> tuple[str, float, bool]:
         published_at = float(data.get("playheadAt") or 0.0)
     except (TypeError, ValueError):
         published_at = 0.0
-    if active and published_at > 0 and (time.time() - published_at) > 2.5:
+    if active and (not math.isfinite(published_at)
+                   or (published_at > 0 and (time.time() - published_at) > 2.5)):
         active = False
     diag = data.get("diagnostics") if isinstance(data.get("diagnostics"), dict) else {}
     started = diag.get("startedMonotonicNs")
@@ -1589,8 +1600,12 @@ def resolve_source(field: str, pasteboard: str = "") -> str:
     return playable_source(pasteboard)
 
 
+@functools.lru_cache(maxsize=4096)
 def youtube_watch_url(href: str) -> str:
-    """A playable youtube.com/watch?v= URL, or empty if this page is not a video."""
+    """A playable youtube.com/watch?v= URL, or empty if this page is not a video.
+
+    Pure, so memoized: queue identity (every playhead tick and table redraw) re-derives each row
+    through here, and urlparse + parse_qs dominated that path."""
     href = href.strip()
     if not href:
         return ""
@@ -1723,12 +1738,27 @@ def play_offset(seconds) -> float:
         return 0.0
     return value
 
+MAX_WATCH_PAYLOAD_DEPTH = 32
+
+def watch_payload_depth(text: str) -> int:
+    """Deepest [] / {} nesting, so a hostile payload never reaches the JSON parser's stack."""
+    depth = deepest = 0
+    for ch in text:
+        if ch == "{" or ch == "[":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif ch == "}" or ch == "]":
+            depth -= 1
+    return deepest
+
 def parse_watch_payload(raw) -> tuple[str, float]:
     """url and currentTime from the page, or (raw, 0) if it is just a URL."""
     if isinstance(raw, dict):
         return str(raw.get("url") or ""), play_offset(raw.get("t"))
     text = str(raw or "").strip()
     if text.startswith("{"):
+        if watch_payload_depth(text) > MAX_WATCH_PAYLOAD_DEPTH:
+            return text, 0.0
         try:
             data = json.loads(text)
         except json.JSONDecodeError:
@@ -1749,11 +1779,24 @@ def page_follow_action(seen_watch: str, href: str) -> tuple[str, str]:
     return seen_watch, ""
 
 def ensure_store_id(path: Path, mint) -> str:
-    """One UUID for WKWebsiteDataStore so YouTube login and cache survive relaunch."""
+    """One UUID for WKWebsiteDataStore so YouTube login and cache survive relaunch.
+
+    NSUUID takes only a canonical hyphenated UUID, so damaged file contents are
+    replaced exactly like a missing file instead of being reused.
+    """
     if path.is_file():
-        text = path.read_text(encoding="utf-8").strip()
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except UnicodeDecodeError:
+            text = ""
         if text:
-            return text
+            try:
+                parsed = uuid.UUID(text)
+            except ValueError:
+                pass
+            else:
+                if text.lower() == str(parsed):
+                    return text
     value = str(mint()).strip()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(value + "\n", encoding="utf-8")

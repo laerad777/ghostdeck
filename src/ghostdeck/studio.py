@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -381,7 +382,7 @@ def ensure_copy() -> None:
 
 
 def _open_bridge_log():
-    """Open the bridge log privately: 0600, and never through a planted symlink (A-115).
+    """Open the bridge log privately: 0600, and never through a planted symlink or FIFO (A-115).
 
     The path is predictable and lives in world-writable `/tmp`, so a bare `open(..., "ab")` happily
     writes through a symlink somebody planted there and creates the file at the ambient umask. Both
@@ -391,10 +392,19 @@ def _open_bridge_log():
     world-readable file is remediated rather than inherited) makes the file private. A path that
     cannot be opened safely is refused rather than written through — the same rule the endpoint probe
     already follows for a path it cannot classify.
+
+    `O_NOFOLLOW` constrains one symlink hop and nothing else: a planted FIFO at the same path was
+    adopted, and with no reader its blocking `O_WRONLY` open never returned, so `studio` hung during
+    bridge bring-up with no message. `O_NONBLOCK` turns that open into an immediate refusal (ENXIO)
+    when there is no reader, and the descriptor's own `fstat` refuses a FIFO that does have one. The
+    check is on the inode this call opened, never on the path, so a later swap cannot change the
+    verdict.
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
     try:
         descriptor = os.open(BRIDGE_LOG, flags, 0o600)
     except OSError as error:
@@ -402,7 +412,18 @@ def _open_bridge_log():
             f"cannot open the bridge log {BRIDGE_LOG} ({type(error).__name__}: {error}); refusing to "
             f"write through a path that is not a regular file"
         ) from error
-    os.fchmod(descriptor, 0o600)
+    try:
+        information = os.fstat(descriptor)
+        if not stat.S_ISREG(information.st_mode):
+            raise RuntimeError(
+                f"cannot open the bridge log {BRIDGE_LOG} (mode "
+                f"{oct(information.st_mode)} is not a regular file); refusing to write through a "
+                f"path that is not a regular file"
+            )
+        os.fchmod(descriptor, 0o600)
+    except BaseException:
+        os.close(descriptor)
+        raise
     return os.fdopen(descriptor, "ab", buffering=0)
 
 

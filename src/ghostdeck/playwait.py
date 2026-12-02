@@ -101,16 +101,24 @@ def _session_released(timeout: float = _SESSION_RELEASE_TIMEOUT) -> bool:
     while True:
         released = True
         try:
-            record = json.loads(P._HOST_STATE.read_text())
-            status = (record.get("video") or {}).get("status") or {}
+            record = json.loads(P._HOST_STATE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeError):
+            record = None
+        # A record that is not an object names no session; the sibling readers in play.py
+        # (`_host_claim`, `abandon_host_session`) reject the same shapes the same way.
+        if not isinstance(record, dict):
+            released = True
+        else:
+            video = record.get("video")
+            status = (video.get("status") if isinstance(video, dict) else None) or {}
+            if not isinstance(status, dict):
+                status = {}
             # A record that names no session has nothing to wait for either.
             released = (
                 status.get("cleanup") == "proven"
                 or not status
                 or not P._record_owner_alive(record)
             )
-        except (OSError, json.JSONDecodeError):
-            released = True
         if released:
             return True
         if time.monotonic() >= deadline:

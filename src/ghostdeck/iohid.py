@@ -133,19 +133,28 @@ def create(vid: int = HID_VID, pid: int = HID_PID, product: str = "ulanzi") -> c
         cstr("Zkswe"),
         data,
     )
-    props = cf.CFDictionaryCreate(
-        None,
-        keys,
-        values,
-        5,
-        key_cb,
-        val_cb,
-    )
-    if not props:
-        return None
-    device = iokit.IOHIDUserDeviceCreate(None, props)
-    if not device:
-        return None
+    props = None
+    try:
+        props = cf.CFDictionaryCreate(
+            None,
+            keys,
+            values,
+            5,
+            key_cb,
+            val_cb,
+        )
+        if not props:
+            return None
+        device = iokit.IOHIDUserDeviceCreate(None, props)
+        if not device:
+            return None
+    finally:
+        # Every CF*Create above returns a +1 reference. The dictionary retains its keys and values
+        # (kCFType callbacks) and IOHIDUserDeviceCreate retains what it needs, so ours are dropped
+        # here; only the returned device stays owned by the caller.
+        for ref in (props, *keys, *values):
+            if ref:
+                cf.CFRelease(ref)
     loop = cf.CFRunLoopGetCurrent()
     iokit.IOHIDUserDeviceScheduleWithRunLoop(device, loop, default_mode)
     return device
