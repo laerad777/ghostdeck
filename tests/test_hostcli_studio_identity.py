@@ -175,6 +175,33 @@ def test_bridge_log_is_private_and_refuses_a_planted_symlink(tmp_path, monkeypat
     assert victim.read_text(encoding="utf-8") == "operator data\n", "the symlink target was written"
 
 
+def test_bridge_log_refuses_a_planted_fifo(tmp_path, monkeypatch):
+    """A FIFO at the same predictable path was adopted; with no reader the open hung forever.
+
+    `O_NOFOLLOW` only constrains a symlink hop, so the inode itself has to be checked. The reader
+    here keeps the blocking `O_WRONLY` open from waiting, which is exactly the FIFO the old code
+    accepted and wrote the bridge's output into.
+    """
+    import os as os_module
+    import stat as stat_module
+
+    from ghostdeck import studio
+
+    log = tmp_path / "bridge-fifo.log"
+    os_module.mkfifo(log)
+    monkeypatch.setattr(studio, "BRIDGE_LOG", log)
+    reader = os_module.open(log, os_module.O_RDONLY | os_module.O_NONBLOCK)
+    try:
+        with pytest.raises(RuntimeError) as excinfo:
+            studio._open_bridge_log()
+        message = str(excinfo.value)
+        assert "not a regular file" in message, message
+        assert "\n" not in message, message
+        assert stat_module.S_ISFIFO(log.lstat().st_mode), "the planted FIFO is left in place"
+    finally:
+        os_module.close(reader)
+
+
 # --- A-133: a live listener is not necessarily OUR bridge --------------------------------
 
 
