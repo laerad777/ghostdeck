@@ -20,7 +20,6 @@ The four behaviours the dispatch requires:
 from __future__ import annotations
 
 from contextlib import ExitStack
-import fcntl
 import importlib.util
 import os
 from pathlib import Path
@@ -217,6 +216,15 @@ def test_unreadable_output_only_disqualifies_its_own_directory(staged):
 
 def test_a_live_bridge_admission_stops_the_reap_before_any_device_work(staged, isolated_home):
     """Holding the admission is what makes 'no live bridge owns a sibling' a proof."""
+    if os.name != "posix":
+        # Without a POSIX admission lock even an apparently absent holder isn't proof.
+        proxy = make_proxy(staged, staged_listing(STALE))
+        proxy.remote_dir_staged = True
+        proxy._remove_remote_dir()
+        assert issued(proxy) == [("shell", f"rm -rf {proxy.remote_dir}")]
+        return
+    import fcntl
+
     lock = isolated_home / ".ghostdeck" / "device-admission.lock"
     lock.parent.mkdir()
     lock.write_text("{}\n")

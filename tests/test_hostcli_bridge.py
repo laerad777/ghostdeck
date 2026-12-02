@@ -90,7 +90,7 @@ class _ExhaustedSocket:
 class _FakeSocketModule:
     """Stands in for the `socket` module inside studio, so only the probe is affected."""
 
-    AF_UNIX = socket.AF_UNIX
+    AF_UNIX = object()  # Opaque argument to the fake factory, never a real socket family.
     SOCK_STREAM = socket.SOCK_STREAM
 
     def __init__(self, factory):
