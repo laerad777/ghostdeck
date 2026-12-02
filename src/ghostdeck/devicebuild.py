@@ -135,6 +135,15 @@ def agent_source() -> Path | None:
     return Path(raw).expanduser()
 
 
+def _adopted_copy_differs(source: Path, dest: Path) -> bool:
+    """True unless `dest` carries `source`'s size and mtime, as `shutil.copy2` leaves it."""
+    try:
+        src, out = source.stat(), dest.stat()
+    except OSError:
+        return True
+    return (src.st_size, src.st_mtime_ns) != (out.st_size, out.st_mtime_ns)
+
+
 def _ensure_agent() -> None:
     dest = gdstate.BIN_DIR / "d200-color-agent"
     source = agent_source()
@@ -145,8 +154,11 @@ def _ensure_agent() -> None:
                 f"  Fix the path, or unset {AGENT_SOURCE_ENV} and build the agent with {AGENT_RECIPE}."
             )
         # A rebuilt source wins over an older cached copy (A-166). The agent itself is compiled by
-        # the recipe, not here, so this is the one place a fresh build can reach the cache.
-        if _stale(source, dest):
+        # the recipe, not here, so this is the one place a fresh build can reach the cache. The copy
+        # is current only when it is the named file's copy: `copy2` keeps size and mtime, so any
+        # mismatch -- including a different, *older* file now being named (a rollback, or a download
+        # with an old timestamp) -- re-adopts. `_stale()`'s "source newer" rule kept the old cache.
+        if _adopted_copy_differs(source, dest):
             shutil.copy2(source, dest)
             # Provenance on stderr: the user has to be able to see that the binary now staged for
             # the deck did not come from this tree.

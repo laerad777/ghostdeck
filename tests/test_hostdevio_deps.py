@@ -518,6 +518,29 @@ def test_a_rebuilt_agent_source_replaces_the_cached_copy(tmp_path, monkeypatch):
     )
 
 
+def test_an_older_agent_named_by_the_opt_in_replaces_the_cached_copy(tmp_path, monkeypatch):
+    """Pointing the opt-in at a different, older file (a rollback) must stage that file.
+
+    The adopted copy was checked with the compile rule "source newer than output"; `copy2` keeps the
+    previous source's mtime, so any file older than it was silently ignored and the old agent stayed
+    staged for the deck.
+    """
+    _, bindir, _, _ = _stub_devicebuild(monkeypatch, tmp_path)
+    devicebuild._ensure_agent()
+    assert (bindir / "d200-color-agent").read_bytes() == b"agent"
+
+    older = tmp_path / "rollback" / "d200-color-agent"
+    older.parent.mkdir()
+    older.write_bytes(b"agent-v0")
+    past = time.time() - 3600
+    os.utime(older, (past, past))
+    monkeypatch.setenv(devicebuild.AGENT_SOURCE_ENV, str(older))
+    devicebuild._ensure_agent()
+    assert (bindir / "d200-color-agent").read_bytes() == b"agent-v0", (
+        "the cache kept the previously adopted agent instead of the file the opt-in names"
+    )
+
+
 # --------------------------------------------------------------------------- B-107
 # The ABI guards must be real guards: a missing inspection tool may not turn them
 # off. They read the ELF header directly (POSIX `od`) and never consult `file`.
