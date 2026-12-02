@@ -1370,7 +1370,8 @@ def deck_playhead(path: Path = HOST_STATE) -> tuple[str, float, bool]:
         published_at = float(data.get("playheadAt") or 0.0)
     except (TypeError, ValueError):
         published_at = 0.0
-    if active and published_at > 0 and (time.time() - published_at) > 2.5:
+    if active and (not math.isfinite(published_at)
+                   or (published_at > 0 and (time.time() - published_at) > 2.5)):
         active = False
     diag = data.get("diagnostics") if isinstance(data.get("diagnostics"), dict) else {}
     started = diag.get("startedMonotonicNs")

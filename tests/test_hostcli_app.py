@@ -1151,6 +1151,17 @@ def test_deck_playhead_keeps_moving_after_the_last_host_publish(tmp_path):
     _source, pos, active = deck_playhead(path)
     assert active is True
     assert abs(pos - 20.0) < 0.3
+def test_deck_playhead_treats_nonfinite_publish_time_as_stale(tmp_path):
+    path = tmp_path / "host.json"
+    for stamp in (float("nan"), float("inf"), float("-inf")):
+        path.write_text(
+            json.dumps({"phase": "active", "source": "/tmp/a.mp4", "playheadAt": stamp}),
+            encoding="utf-8",
+        )
+        _source, _pos, active = deck_playhead(path)
+        assert active is False
+
+
 def test_deck_playhead_stays_at_start_until_the_first_frame(tmp_path):
     path = tmp_path / "host.json"
     path.write_text(
