@@ -1675,6 +1675,29 @@ def test_session_released_treats_an_unreadable_record_as_released(monkeypatch, t
     assert _session(monkeypatch, tmp_path, "{not json") is True
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [b"[]", b'"x"', b"null", b'{"video":"x"}', b'{"video":[]}',
+     b'{"video":{"status":"x"}}', b"\xff{}"],
+)
+def test_session_released_treats_malformed_record_shapes_as_released(
+    monkeypatch, tmp_path, raw
+):
+    """A non-object record, a non-object video/status field or invalid UTF-8 is a torn write.
+
+    Same contract as the unreadable case above: released, so `stop` restores the deck instead of
+    aborting with AttributeError/UnicodeDecodeError before the bounce. The sibling readers in
+    play.py already reject these shapes; the wait must read with the same encoding and answer the
+    same way.
+    """
+    from ghostdeck import play
+
+    record = tmp_path / "host-state.json"
+    record.write_bytes(raw)
+    monkeypatch.setattr(play, "_HOST_STATE", record)
+    assert play._session_released(0.5) is True
+
+
 def test_session_released_when_the_recorded_player_is_gone(monkeypatch, tmp_path):
     """A player killed before it could write `proven` must not wedge `stop` forever.
 
