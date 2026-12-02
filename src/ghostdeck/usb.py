@@ -154,8 +154,7 @@ send_00ff = enable_adb
 
 def _hid_device() -> dict | None:
     entries = _hid_entries()
-    if entries is not None:
-        serial = None
+    if entries:
         serial = _hid_serial_from_entries(entries)
         return {
             "serial": serial,
