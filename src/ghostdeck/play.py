@@ -322,8 +322,14 @@ def _player_died(returncode: int, log_path: Path, offset: int) -> RuntimeError:
     """The start failure, with the player's own last line (it printed that to its log, not to us)."""
     try:
         with open(log_path, "rb") as handle:
-            handle.seek(offset)
-            tail = handle.read(64 * 1024).decode("utf-8", "replace")
+            handle.seek(0, os.SEEK_END)
+            end = handle.tell()
+            start = max(offset, end - 64 * 1024)
+            handle.seek(start)
+            tail = handle.read(end - start).decode("utf-8", "replace")
+        if start > offset:
+            # The window may begin mid-line; the first fragment is not a line of its own.
+            tail = tail.partition("\n")[2]
     except OSError:
         tail = ""
     # The player also logs JSON diagnostic records; the reason is its one plain `Error: detail` line.

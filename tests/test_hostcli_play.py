@@ -660,3 +660,27 @@ def test_play_crop_rejects_non_ascii_signs_underscores_and_padding():
     assert play_crop("1920:804:0:138") == "1920:804:0:138"
     assert play_crop("0:360:0:0") == "auto"
     assert play_crop("0640:360:0:0") == "auto"
+
+
+def test_player_died_reports_the_last_line_after_more_than_64_kib(tmp_path):
+    """The docstring promises the player's own last line, so a chatty player (>64 KiB of
+    frames before the Error line) must still be reported with that Error, not an early frame.
+    The 64 KiB window is anchored at the end of the log, never before the start offset, and
+    the partial line at the window's head is dropped instead of reported as a reason.
+    """
+    from ghostdeck import play
+
+    log = tmp_path / "player.log"
+    frames = b"".join(b"frame %06d ok\n" % i for i in range(8000))
+    error = b"Error: decoder exploded\n"
+    log.write_bytes(frames + error)
+    message = str(play._player_died(1, log, 0))
+    assert message == (
+        "player exited with status 1 before it started: Error: decoder exploded; nothing is playing"
+    )
+    # The offset still fences off earlier sessions, even when the log has grown past 64 KiB.
+    log.write_bytes(frames + error + b"frame 000000 ok\n")
+    message = str(play._player_died(2, log, len(frames) + len(error)))
+    assert message == (
+        "player exited with status 2 before it started: frame 000000 ok; nothing is playing"
+    )
