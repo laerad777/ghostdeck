@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import tempfile
@@ -111,6 +110,10 @@ def load() -> dict:
 @contextlib.contextmanager
 def locked():
     """Serialize a whole load-mutate-save sequence against other ghostdeck writers."""
+    if os.name != "posix":
+        raise RuntimeError("state writes require POSIX locking and file permissions")
+    import fcntl
+
     ensure_dirs()
     fd = os.open(_state_root() / LOCK_NAME, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -198,6 +201,10 @@ def update(**sections) -> dict:
 def pid_alive(pid) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
+    if os.name != "posix":
+        if _as_pid(pid) is None:
+            return False
+        raise RuntimeError("process liveness checks require POSIX signals")
     try:
         os.kill(pid, 0)
     except (OSError, OverflowError):
@@ -208,6 +215,10 @@ def pid_alive(pid) -> bool:
 def reap(pid) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
+    if os.name != "posix":
+        if _as_pid(pid) is None:
+            return False
+        raise RuntimeError("reaping by pid requires POSIX waitpid")
     try:
         waited, _status = os.waitpid(pid, os.WNOHANG)
     except (OSError, OverflowError):

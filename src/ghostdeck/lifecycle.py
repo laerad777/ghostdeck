@@ -8,7 +8,6 @@ Never SIGKILL a device owner or infer ownership from a process census.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import select
 import signal
@@ -37,6 +36,11 @@ def _close(fd):
             pass
 
 
+def _require_posix():
+    if os.name != "posix":
+        raise RuntimeError("startup ownership requires POSIX locks and inherited pipes")
+
+
 def _pipes():
     first = os.pipe()
     try:
@@ -61,6 +65,7 @@ def child_lease(cancel):
     lease = _read_fd("GHOSTDECK_CHILD_LEASE")
     if lease is None:
         return
+    _require_posix()
     gate = _read_fd("GHOSTDECK_CHILD_GATE")
     ack = _read_fd("GHOSTDECK_CHILD_ACK")
     decision = _read_fd("GHOSTDECK_CHILD_DECISION")
@@ -118,6 +123,9 @@ class Command:
 
     def __enter__(self):
         global _active
+        _require_posix()
+        import fcntl
+
         state.ensure_dirs()
         self.gate = os.open(state.STATE_PATH.parent / ".command.lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -278,6 +286,7 @@ def run_command(argv, *, env, timeout, cancel=None):
     Returns (returncode, stdout, stderr). 75 means an owned command/restoration
     is still running; the inherited gate prevents another mutation even after GUI exit.
     """
+    _require_posix()
     (parent, writer), (reader, ready) = _pipes()
     child_env = dict(env, GHOSTDECK_COMMAND_LEASE=str(parent), GHOSTDECK_COMMAND_READY=str(ready))
     proc = None
