@@ -408,6 +408,13 @@ def test_play_offset_and_watch_payload():
     )
 
 
+def test_parse_watch_payload_treats_a_too_deep_payload_as_malformed():
+    deep = '{"url":"u","x":' + "[" * 5000 + "]" * 5000 + "}"
+    assert parse_watch_payload(deep) == (deep, 0.0)
+    assert parse_watch_payload({"url": "u", "t": 2}) == ("u", 2.0)
+    assert parse_watch_payload("https://youtu.be/x") == ("https://youtu.be/x", 0.0)
+
+
 def test_gui_play_passes_start_and_does_not_loop():
     calls: list[list[str]] = []
 

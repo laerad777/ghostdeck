@@ -1725,12 +1725,27 @@ def play_offset(seconds) -> float:
         return 0.0
     return value
 
+MAX_WATCH_PAYLOAD_DEPTH = 32
+
+def watch_payload_depth(text: str) -> int:
+    """Deepest [] / {} nesting, so a hostile payload never reaches the JSON parser's stack."""
+    depth = deepest = 0
+    for ch in text:
+        if ch == "{" or ch == "[":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif ch == "}" or ch == "]":
+            depth -= 1
+    return deepest
+
 def parse_watch_payload(raw) -> tuple[str, float]:
     """url and currentTime from the page, or (raw, 0) if it is just a URL."""
     if isinstance(raw, dict):
         return str(raw.get("url") or ""), play_offset(raw.get("t"))
     text = str(raw or "").strip()
     if text.startswith("{"):
+        if watch_payload_depth(text) > MAX_WATCH_PAYLOAD_DEPTH:
+            return text, 0.0
         try:
             data = json.loads(text)
         except json.JSONDecodeError:
