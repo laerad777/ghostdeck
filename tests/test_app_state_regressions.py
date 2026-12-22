@@ -66,6 +66,51 @@ def test_pending_metadata_cannot_restore_removed_row(backfill, readd):
     assert ctrl.playlist == before
 
 
+def test_a_crashed_thumbnail_loader_is_retried_after_the_delay():
+    source = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    now = [1000.0]
+    calls, callbacks, crashes = [], [], []
+
+    class Thread:
+        def __init__(self, target, **kwargs):
+            self.target = target
+
+        def start(self):
+            try:
+                self.target()
+            except RuntimeError as exc:  # threading.excepthook reports it; the thread ends
+                crashes.append(exc)
+
+    def fetch(key):
+        calls.append(key)
+        if len(calls) == 1:
+            raise RuntimeError("unexpected")
+        return Path("/still.jpg")
+
+    image = object()
+    pending = set()
+    cocoa = SimpleNamespace(alloc=lambda: SimpleNamespace(initWithContentsOfFile_=lambda path: image))
+    thumb = gui_function(
+        "_thumb_image", _THUMBS={}, _THUMB_PENDING=pending, _THUMB_FAILED={},
+        threading=SimpleNamespace(Thread=Thread), time=SimpleNamespace(monotonic=lambda: now[0]),
+        AppHelper=SimpleNamespace(callAfter=callbacks.append), NSImage=cocoa,
+        fetch_thumbnail=fetch, _gui_now_draw=lambda ctrl: None,
+    )
+    ctrl = SimpleNamespace()
+    assert thumb(ctrl, source) is None
+    assert len(crashes) == 1, "an unexpected error is still reported, not swallowed"
+    while callbacks:
+        callbacks.pop()()
+    assert not pending
+    now[0] += app.THUMB_RETRY_SECONDS - 1
+    assert thumb(ctrl, source) is None and len(calls) == 1
+    now[0] += 1
+    assert thumb(ctrl, source) is None and len(calls) == 2
+    while callbacks:
+        callbacks.pop()()
+    assert thumb(ctrl, source) is image
+
+
 def test_metadata_survives_move_and_updates_only_matching_identity():
     ctrl = SimpleNamespace(playlist=app.playlist_normalize(["/tmp/a.mp4", "/tmp/b.mp4"]))
     token = app.playlist_metadata_token(ctrl, "/tmp/a.mp4")
