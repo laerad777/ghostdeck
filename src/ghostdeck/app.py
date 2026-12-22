@@ -2702,7 +2702,8 @@ def main() -> int:
         """The NSImage for a source's still, or None while it loads (the view redraws on arrival).
 
         A failed fetch is retried after THUMB_RETRY_SECONDS rather than cached as None for the
-        session, so a row loaded while offline gets its still once the network is back.
+        session, so a row loaded while offline gets its still once the network is back. A cached
+        file that is not a readable image is deleted, so that the retry fetches it again.
         """
         key = playlist_identity(source)
         if not key:
@@ -2723,6 +2724,11 @@ def main() -> int:
                 image = NSImage.alloc().initWithContentsOfFile_(str(path)) if path else None
                 if image is None:
                     _THUMB_FAILED[key] = time.monotonic()
+                    if path:  # always fetch_thumbnail's own cache file, never the source video
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            pass  # still a failed fetch; the next retry tries again
                     return
                 _THUMB_FAILED.pop(key, None)
                 _THUMBS[key] = image

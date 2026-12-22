@@ -1,5 +1,6 @@
 """Execute the GUI's shared callbacks without importing Cocoa or touching a deck."""
 import ast
+import io
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -109,6 +110,98 @@ def test_a_crashed_thumbnail_loader_is_retried_after_the_delay():
     while callbacks:
         callbacks.pop()()
     assert thumb(ctrl, source) is image
+
+
+STILL = b"\xff\xd8whole\xff\xd9"
+
+
+def thumb_harness(fetch):
+    """The real _thumb_image over `fetch`, with an NSImage that only reads a whole STILL."""
+    now = [1000.0]
+    callbacks, pending = [], set()
+
+    def decode(path):
+        data = Path(path).read_bytes()
+        return data if data == STILL else None
+
+    thumb = gui_function(
+        "_thumb_image", _THUMBS={}, _THUMB_PENDING=pending, _THUMB_FAILED={},
+        threading=SimpleNamespace(Thread=lambda target, **kwargs: SimpleNamespace(start=target)),
+        time=SimpleNamespace(monotonic=lambda: now[0]),
+        AppHelper=SimpleNamespace(callAfter=callbacks.append),
+        NSImage=SimpleNamespace(alloc=lambda: SimpleNamespace(initWithContentsOfFile_=decode)),
+        fetch_thumbnail=fetch, _gui_now_draw=lambda ctrl: None,
+    )
+
+    def draw(source, after=0.0):
+        """Draw the row, let its load finish, and return what the next draw shows."""
+        now[0] += after
+        thumb(SimpleNamespace(), source)
+        while callbacks:
+            callbacks.pop()()
+        assert not pending
+        return thumb(SimpleNamespace(), source)
+
+    return draw
+
+
+@pytest.mark.parametrize("origin", ["left-in-cache", "unsized-cut", "local-frame"])
+def test_an_unreadable_cached_still_is_fetched_again(tmp_path, origin):
+    root = tmp_path / "thumbs"
+    root.mkdir()
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"video")
+    source = str(clip) if origin == "local-frame" else "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    cached = app.thumbnail_cache_path(source, root)
+    neighbour = root / "neighbour.jpg"
+    neighbour.write_bytes(STILL)
+    replies = [STILL] if origin == "left-in-cache" else [STILL[:4], STILL]
+    if origin == "left-in-cache":
+        cached.write_bytes(STILL[:4])
+
+    class Reply(io.BytesIO):
+        headers = {}  # no Content-Length: a cut body looks complete
+
+    def probe(argv, **_kwargs):
+        if argv[0] == "ffmpeg":
+            Path(argv[-1]).write_bytes(replies.pop(0))
+        return SimpleNamespace(stdout="10\n", returncode=0)
+
+    draw = thumb_harness(lambda key: app.fetch_thumbnail(
+        key, root=root, fetch=lambda req, timeout: Reply(replies.pop(0)), probe=probe))
+    assert draw(source) is None
+    assert not cached.exists()
+    assert draw(source, after=app.THUMB_RETRY_SECONDS - 1) is None
+    assert replies == [STILL], "nothing is fetched before the delay"
+    assert draw(source, after=1) == STILL
+    assert cached.read_bytes() == STILL
+    assert clip.read_bytes() == b"video" and neighbour.read_bytes() == STILL
+
+
+def test_an_undeletable_unreadable_still_is_a_failed_fetch(tmp_path, monkeypatch):
+    source = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    cached = app.thumbnail_cache_path(source, tmp_path)
+    cached.write_bytes(STILL[:4])
+    calls, refused = [], []
+
+    def fetch(key):
+        calls.append(key)
+        return app.fetch_thumbnail(key, root=tmp_path, fetch=lambda req, timeout: pytest.fail("cached"))
+
+    unlink = Path.unlink
+
+    def denied(self, missing_ok=False):
+        if self == cached:
+            refused.append(self)
+            raise PermissionError(13, "denied")
+        unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(type(cached), "unlink", denied)
+    draw = thumb_harness(fetch)
+    assert draw(source) is None
+    assert refused == [cached] and len(calls) == 1
+    assert draw(source, after=app.THUMB_RETRY_SECONDS - 1) is None and len(calls) == 1
+    assert draw(source, after=1) is None and len(calls) == 2
 
 
 def test_metadata_survives_move_and_updates_only_matching_identity():
