@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import sys
 import json
 import time
+from http.client import HTTPResponse
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -1601,6 +1605,8 @@ def test_thumbnails_are_fetched_once_and_cached(tmp_path):
     hits = []
 
     class Resp:
+        headers = {}
+
         def __init__(self, data):
             self.data = data
 
@@ -1635,6 +1641,57 @@ def test_thumbnails_are_fetched_once_and_cached(tmp_path):
     assert list(tmp_path.glob("*.part")) == []
     # A missing local file has no still.
     assert fetch_thumbnail(str(tmp_path / "missing.mp4"), root=tmp_path) is None
+
+
+def http_reply(raw: bytes):
+    """A fetch that parses `raw` with the real http.client, without a network."""
+    def fetch(_req, timeout=0):
+        resp = HTTPResponse(type("Sock", (), {"makefile": lambda self, _mode: io.BytesIO(raw)})())
+        resp.begin()
+        return resp
+
+    return fetch
+
+
+THUMB_CAP = 512 * 1024
+
+
+@pytest.mark.parametrize("raw", [
+    b"Transfer-Encoding: chunked\r\n\r\n64\r\n\xff\xd8partial",
+    b"Content-Length: 100\r\n\r\n\xff\xd8partial",
+    b"Content-Length: %d\r\n\r\n" % (THUMB_CAP + 1) + b"x" * (THUMB_CAP + 1),
+    b"\r\n" + b"x" * (THUMB_CAP + 1),
+], ids=["chunked-cut", "content-length-cut", "over-cap", "over-cap-unsized"])
+def test_a_truncated_still_is_not_cached_and_retries(tmp_path, raw):
+    watch = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert fetch_thumbnail(watch, root=tmp_path, fetch=http_reply(b"HTTP/1.1 200 OK\r\n" + raw)) is None
+    assert list(tmp_path.iterdir()) == []
+    whole = b"x" * THUMB_CAP
+    good = http_reply(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(whole) + whole)
+    path = fetch_thumbnail(watch, root=tmp_path, fetch=good)
+    assert path is not None and path.read_bytes() == whole
+
+
+def test_an_uncreatable_thumbnail_cache_is_a_failed_fetch(tmp_path):
+    watch = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    good = http_reply(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\njpeg")
+    blocked = tmp_path / "thumbs"
+    blocked.write_bytes(b"a file where the directory belongs")
+    assert fetch_thumbnail(watch, root=blocked, fetch=good) is None
+
+
+def test_an_unreadable_cached_still_is_a_failed_fetch(tmp_path, monkeypatch):
+    watch = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    good = http_reply(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\njpeg")
+
+    def denied(self, **_kwargs):
+        raise PermissionError(13, "denied")
+
+    cached = thumbnail_cache_path(watch, tmp_path)
+    cached.write_bytes(b"jpeg")
+    monkeypatch.setattr(type(cached), "is_file", lambda self: True)
+    monkeypatch.setattr(type(cached), "stat", denied)
+    assert fetch_thumbnail(watch, root=tmp_path, fetch=good) is None
 
 
 def test_local_file_still_is_one_ffmpeg_frame(tmp_path):

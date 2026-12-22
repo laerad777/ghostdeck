@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 from urllib.request import Request, urlopen
@@ -571,6 +572,7 @@ def thumbnail_prune(keep_sources, root: Path | None = None) -> int:
 
 # A failed still is retried after this long, instead of staying blank until the app restarts.
 THUMB_RETRY_SECONDS = 60.0
+THUMB_MAX_BYTES = 512 * 1024
 
 
 def fetch_thumbnail(source: str, root: Path | None = None, fetch=None, probe=None) -> Path | None:
@@ -579,17 +581,21 @@ def fetch_thumbnail(source: str, root: Path | None = None, fetch=None, probe=Non
     YouTube: the i.ytimg.com still. A local file: one ffmpeg frame 10% in. Never HID, never the deck.
     """
     path = thumbnail_cache_path(source, root)
-    if path.is_file() and path.stat().st_size > 0:
-        return path
-    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
     url = thumbnail_url(source)
     try:
+        if path.is_file() and path.stat().st_size > 0:
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True)
         if url:
             opener = urlopen if fetch is None else fetch
             with opener(Request(url, headers={"User-Agent": "ghostdeck/0.1"}), timeout=5) as resp:
-                data = resp.read(512 * 1024)
-            if not data:
+                data = resp.read(THUMB_MAX_BYTES + 1)
+                length = resp.headers.get("Content-Length")
+            if not data or len(data) > THUMB_MAX_BYTES:
+                return None
+            # A sized read() returns short, without raising, when the connection drops early.
+            if length is not None and len(data) != int(length):
                 return None
             tmp.write_bytes(data)
         else:
@@ -608,10 +614,13 @@ def fetch_thumbnail(source: str, root: Path | None = None, fetch=None, probe=Non
             if not tmp.is_file() or tmp.stat().st_size == 0:
                 return None
         os.replace(tmp, path)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, HTTPException, subprocess.SubprocessError):
         return None
     finally:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass  # an unusable cache directory fails here too
     return path
 
 
@@ -2693,7 +2702,8 @@ def main() -> int:
         """The NSImage for a source's still, or None while it loads (the view redraws on arrival).
 
         A failed fetch is retried after THUMB_RETRY_SECONDS rather than cached as None for the
-        session, so a row loaded while offline gets its still once the network is back.
+        session, so a row loaded while offline gets its still once the network is back. A cached
+        file that is not a readable image is deleted, so that the retry fetches it again.
         """
         key = playlist_identity(source)
         if not key:
@@ -2707,13 +2717,18 @@ def main() -> int:
         _THUMB_PENDING.add(key)
 
         def load():
-            path = fetch_thumbnail(key)
+            path = None
 
             def apply():
                 _THUMB_PENDING.discard(key)
                 image = NSImage.alloc().initWithContentsOfFile_(str(path)) if path else None
                 if image is None:
                     _THUMB_FAILED[key] = time.monotonic()
+                    if path:  # always fetch_thumbnail's own cache file, never the source video
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            pass  # still a failed fetch; the next retry tries again
                     return
                 _THUMB_FAILED.pop(key, None)
                 _THUMBS[key] = image
@@ -2722,7 +2737,10 @@ def main() -> int:
                     table.reloadData()
                 _gui_now_draw(ctrl)
 
-            AppHelper.callAfter(apply)
+            try:
+                path = fetch_thumbnail(key)
+            finally:
+                AppHelper.callAfter(apply)
 
         threading.Thread(target=load, daemon=True).start()
         return None
